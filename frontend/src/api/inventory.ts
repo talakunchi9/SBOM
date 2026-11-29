@@ -49,12 +49,13 @@ export interface InventoryPage {
   next_cursor: string | null;
 }
 
-export async function listInventoryComponents(): Promise<ApiInventoryComponent[]> {
+export async function listInventoryComponents(params?: { include_decommissioned?: boolean }): Promise<ApiInventoryComponent[]> {
   const items: ApiInventoryComponent[] = [];
   let cursor = '';
   for (let page = 0; page < 1000; page += 1) {
     const query = new URLSearchParams({ limit: '500' });
     if (cursor) query.set('cursor', cursor);
+    if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
     const data = await request<InventoryPage>(`/api/v1/inventory/components?${query.toString()}`);
     items.push(...(data?.items || []));
     if (!data?.next_cursor) break;

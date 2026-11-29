@@ -29,14 +29,17 @@ class TriageRepo:
             ).fetchone()
             return dict(row) if row else None
 
-    def list_triage(self, org: str) -> list[dict]:
+    def list_triage(self, org: str, include_decommissioned: bool = False) -> list[dict]:
+        decom_filter = "" if include_decommissioned else "AND (COALESCE(a.lifecycle_status, 'Active') <> 'Decommissioned')"
         with self.db.lock:
             rows = self.db.execute(
-                """SELECT vulnerability_key, project_name, application_name, status, vex_status,
-                          ticket_id, owner, justification, updated_at
-                   FROM vulnerability_triage
-                   WHERE organization_id = ?
-                   ORDER BY updated_at DESC""",
+                f"""SELECT t.vulnerability_key, t.project_name, t.application_name, t.status, t.vex_status,
+                          t.ticket_id, t.owner, t.justification, t.updated_at
+                   FROM vulnerability_triage t
+                   LEFT JOIN applications a ON (t.project_name = a.id OR LOWER(t.project_name) = LOWER(a.name))
+                   WHERE t.organization_id = ?
+                   {decom_filter}
+                   ORDER BY t.updated_at DESC""",
                 (org,),
             ).fetchall()
         return [

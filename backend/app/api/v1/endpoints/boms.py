@@ -34,6 +34,12 @@ def scan_components(scan_id: str, request: Request):
     scans = request.app.state.scans
     boms = request.app.state.boms
     rid = rid_from_request(request)
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    scan = owned_scan(scans, scan_id, org_from_request(request))
+    if scan is None:
+        return error_response("SCAN_NOT_FOUND", "not found", rid, 404)
+    if not inc_decom and (scan.get("lifecycle_status") or "").lower() == "decommissioned":
+        return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 404)
     snap, err = snap_for_scan(scans, boms, scan_id, org_from_request(request), rid)
     if err:
         return err

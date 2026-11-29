@@ -87,8 +87,15 @@ export function mapVulns(
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const hash = Math.abs((m.vulnerability_id + project).split('').reduce((acc, char) => ((acc << 5) - acc + char.charCodeAt(0)) | 0, 0));
+    const scopeKey = [
+      scanId || 'noscan',
+      project || 'noproj',
+      application || 'noapp',
+      m.component_id || comp?.name || 'nocomp',
+      comp?.version || '',
+    ].join('::');
     return {
-      id: `${m.vulnerability_id}-${i}`,
+      id: `${m.vulnerability_id}::${scopeKey}::${i}`,
       cve: m.vulnerability_id,
       name: cleanName,
       package: comp?.name || m.component_id,
@@ -125,6 +132,62 @@ export function mapVulns(
       businessOwner: (m as any).business_owner || (m as any).businessOwner || '',
     };
   });
+}
+
+export interface ScopedVulnerabilityItem extends ApiVulnMatch {
+  scan_id: string;
+  snapshot_id: string;
+  project: string;
+  application: string;
+  application_version: string;
+  package: string;
+  version: string;
+  ecosystem: string;
+  purl: string;
+  direct: boolean;
+  completed_at?: string;
+}
+
+export interface ScopedVulnerabilitiesResponse {
+  scope: string;
+  scan_ids: string[];
+  summary: { total: number; critical: number; high: number; medium: number; low: number };
+  items: ScopedVulnerabilityItem[];
+}
+
+export async function listScopedVulnerabilities(params?: {
+  scope?: 'latest' | 'all';
+  scanId?: string;
+  signal?: AbortSignal;
+  include_decommissioned?: boolean;
+}): Promise<{ summary: ScopedVulnerabilitiesResponse['summary']; items: Vulnerability[]; scanIds: string[] }> {
+  const query = new URLSearchParams();
+  if (params?.scanId) query.set('scan_id', params.scanId);
+  else query.set('scope', params?.scope || 'latest');
+  if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
+  const data = await request<ScopedVulnerabilitiesResponse>(`/api/v1/vulnerabilities?${query.toString()}`, {
+    signal: params?.signal,
+  });
+  const mapped: Vulnerability[] = [];
+  for (const item of data?.items || []) {
+    const fakeComp = {
+      id: item.component_id,
+      name: item.package || item.component_id,
+      version: item.version || '',
+      ecosystem: item.ecosystem || 'npm',
+      purl: item.purl || '',
+      direct: item.direct ?? true,
+    };
+    const [v] = mapVulns([item], [fakeComp], item.project, item.application, item.scan_id);
+    if (v) {
+      mapped.push(v);
+    }
+  }
+  return {
+    summary: data?.summary || { total: mapped.length, critical: 0, high: 0, medium: 0, low: 0 },
+    items: mapped,
+    scanIds: data?.scan_ids || [],
+  };
 }
 
 export function listVulnerabilityTriage(params?: { signal?: AbortSignal }): Promise<VulnerabilityTriageRecord[]> {

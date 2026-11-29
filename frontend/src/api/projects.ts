@@ -39,6 +39,7 @@ export interface ApiProjectRow {
   latest_scan_id?: string;
   latest_snapshot_id?: string;
   source_types?: string[];
+  lifecycle_status?: string;
 }
 
 export interface ApiProjectsDashboard {
@@ -46,10 +47,11 @@ export interface ApiProjectsDashboard {
   projects: ApiProjectRow[];
 }
 
-export function listProjects(params?: { q?: string; status?: string }): Promise<ApiProjectsDashboard> {
+export function listProjects(params?: { q?: string; status?: string; include_decommissioned?: boolean }): Promise<ApiProjectsDashboard> {
   const query = new URLSearchParams();
   if (params?.q) query.set('q', params.q);
   if (params?.status && params.status !== 'All Statuses') query.set('status', params.status);
+  if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
   const suffix = query.toString() ? `?${query}` : '';
   return request(`/api/v1/projects${suffix}`);
 }

@@ -17,9 +17,17 @@ def projects_dashboard(request: Request):
     """Read-only Projects & Microservices view aggregated from scans."""
     q = (request.query_params.get("q") or "").strip()
     status = (request.query_params.get("status") or "").strip()
+    include_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
     scans = request.app.state.scans
     boms = request.app.state.boms
-    data = list_projects(scans, boms, org_from_request(request), q=q, status=status)
+    data = list_projects(
+        scans,
+        boms,
+        org_from_request(request),
+        q=q,
+        status=status,
+        include_decommissioned=include_decom,
+    )
     return envelope(data, rid_from_request(request))
 
 

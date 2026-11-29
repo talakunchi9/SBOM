@@ -176,6 +176,8 @@ interface AppStateContextType {
   exportSBOM: (format: 'spdx' | 'cyclonedx' | 'csv' | 'json', scanId?: string) => void;
   updateApplicationLifecycle: (appName: string, status: 'Active' | 'Decommissioned' | 'Inactive') => Promise<void>;
   refreshAppState: (scopes?: ('projects' | 'inventory' | 'scans' | 'triage')[]) => Promise<void>;
+  showDecommissioned: boolean;
+  setShowDecommissioned: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 const AppStateContext = createContext<AppStateContextType | undefined>(undefined);
@@ -215,6 +217,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [activeScan, setActiveScan] = useState<ScanJob | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [latestScanId, setLatestScanId] = useState<string | null>(null);
+  const [showDecommissioned, setShowDecommissioned] = useState<boolean>(false);
   const announced = useRef(new Set<string>());
 
   const addToast = (toast: Omit<ToastMessage, 'id'>) => {
@@ -258,11 +261,18 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const lastRefreshRef = useRef<number>(0);
+  const refreshSeqRef = useRef<number>(0);
+  const showDecomMountedRef = useRef<boolean>(false);
 
-  const loadScanResults = async (scanId: string, project: string, application = '') => {
+  const loadScanResults = async (
+    scanId: string,
+    project: string,
+    application = '',
+    options?: { skipVulns?: boolean; skipComponents?: boolean },
+  ) => {
     const [comps, vulns] = await Promise.all([
-      api.scanComponents(scanId),
-      api.scanVulnerabilities(scanId),
+      api.scanComponents(scanId, { include_decommissioned: true }),
+      api.scanVulnerabilities(scanId, { include_decommissioned: true }),
     ]);
     const mapped = (comps || []).map(c => api.mapComponent(c, project, application, scanId));
     const mappedVulns = api.mapVulns(vulns, comps || [], project || application, application, scanId);
@@ -284,10 +294,26 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         patchAvailable: stat?.patch || false,
       };
     });
-    setComponents(prev => mergeByPackage(prev, decorated));
-    setVulnerabilities(prev => mergeVulns(prev, mappedVulns));
+    if (!options?.skipComponents) {
+      setComponents(prev => mergeByPackage(prev, decorated));
+    }
+    if (!options?.skipVulns) {
+      setVulnerabilities(prev => {
+        const normProj = (project || application || '').toLowerCase().trim();
+        const normApp = (application || '').toLowerCase().trim();
+        const withoutOlderForTarget = prev.filter((v) => {
+          const vp = (v.project || '').toLowerCase().trim();
+          const va = (v.application || '').toLowerCase().trim();
+          if (normProj && vp !== normProj) return true;
+          if (normApp && va !== normApp) return true;
+          return false;
+        });
+        return mergeVulns(withoutOlderForTarget, mappedVulns);
+      });
+    }
     return {
       components: mapped.length,
+      decoratedComponents: decorated,
       cves: mappedVulns.length,
       criticals: mappedVulns.filter((v) => v.severity === 'Critical').length,
       highs: mappedVulns.filter((v) => v.severity === 'High').length,
@@ -297,21 +323,29 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const refreshAppState = async (scopes?: ('projects' | 'inventory' | 'scans' | 'triage')[]) => {
+    const seq = ++refreshSeqRef.current;
     try {
       const fetchProjects = !scopes || scopes.includes('projects');
       const fetchInventory = !scopes || scopes.includes('inventory');
       const fetchScans = !scopes || scopes.includes('scans');
       const fetchTriage = !scopes || scopes.includes('triage');
 
-      const [scans, inventory, projectsDashboard] = await Promise.all([
-        fetchScans ? api.listScans().catch(() => null) : Promise.resolve(null),
-        fetchInventory ? api.listInventoryComponents().catch(() => [] as api.ApiInventoryComponent[]) : Promise.resolve([] as api.ApiInventoryComponent[]),
-        fetchProjects ? api.listProjects().catch(() => null) : Promise.resolve(null),
+      const [scans, inventory, projectsDashboard, scopedVulns] = await Promise.all([
+        fetchScans ? api.listScans({ include_decommissioned: true }).catch(() => null) : Promise.resolve(null),
+        fetchInventory ? api.listInventoryComponents({ include_decommissioned: showDecommissioned }).catch(() => [] as api.ApiInventoryComponent[]) : Promise.resolve([] as api.ApiInventoryComponent[]),
+        fetchProjects ? api.listProjects({ include_decommissioned: true }).catch(() => null) : Promise.resolve(null),
+        fetchScans ? api.listScopedVulnerabilities({ scope: 'latest', include_decommissioned: showDecommissioned }).catch(() => null) : Promise.resolve(null),
       ]);
+
+      if (seq !== refreshSeqRef.current) return;
 
       setSystemStatus(prev => ({ ...prev, scanApi: 'connected', postgres: 'connected' }));
 
-      if (projectsDashboard?.projects?.length) {
+      if (scopedVulns?.items) {
+        setVulnerabilities(scopedVulns.items);
+      }
+
+      if (projectsDashboard?.projects) {
         const mappedProjs: Project[] = projectsDashboard.projects.map((p) => ({
           id: p.id,
           name: p.name,
@@ -336,12 +370,23 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setProjects(mappedProjs);
       }
 
+      const decommProjectNames = new Set<string>(
+        (projectsDashboard?.projects || [])
+          .filter((p) => {
+            const st = ((p as any).lifecycle_status || '').toLowerCase().trim();
+            return st === 'decommissioned' || st === 'inactive';
+          })
+          .map((p) => (p.name || '').toLowerCase().trim())
+          .filter(Boolean),
+      );
+      const scanDecorated: SBOMComponent[] = [];
+
       if (scans?.length) {
         const completed = [...scans].reverse().filter(s => (s.status || '').toUpperCase() === 'COMPLETED' && s.id);
         const scanStatsMap = new Map<string, { componentsFound: number; cvesFound: number; criticals: number; highs: number; mediums: number; lows: number }>();
         for (const done of completed) {
           try {
-            const stats = await loadScanResults(done.id, done.project_id || done.application_name || '', done.application_name || '');
+            const stats = await loadScanResults(done.id, done.project_id || done.application_name || '', done.application_name || '', { skipVulns: Boolean(scopedVulns?.items), skipComponents: true });
             scanStatsMap.set(done.id, {
               componentsFound: stats.components,
               cvesFound: stats.cves,
@@ -350,6 +395,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               mediums: stats.mediums,
               lows: stats.lows,
             });
+            const sLife = ((done as any).lifecycle_status || '').toLowerCase().trim();
+            const projKey = (done.project_id || done.application_name || '').toLowerCase().trim();
+            const isDecom = sLife === 'decommissioned' || sLife === 'inactive' || decommProjectNames.has(projKey);
+            if (showDecommissioned || !isDecom) {
+              scanDecorated.push(...stats.decoratedComponents);
+            }
           } catch {}
         }
         if (completed.length) setLatestScanId(completed[completed.length - 1].id);
@@ -373,6 +424,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             announced.current.add(job.id);
           }
         }
+        if (seq !== refreshSeqRef.current) return;
         setScansHistory(history);
         const openJob = aggregates.find((job) => job.status === 'queued' || job.status === 'running' || job.status === 'analyzing')
           || jobs.find((job) => job.status === 'queued' || job.status === 'running' || job.status === 'analyzing');
@@ -381,9 +433,13 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
 
-      if (inventory?.length) {
+      if (seq !== refreshSeqRef.current) return;
+
+      if (inventory !== undefined && inventory !== null) {
         const saved = inventory.map(api.mapInventoryComponent);
-        setComponents((prev) => mergeByPackage(prev, saved));
+        setComponents(mergeByPackage(saved, scanDecorated));
+      } else if (scanDecorated.length > 0) {
+        setComponents(scanDecorated);
       }
 
       if (fetchTriage) {
@@ -455,6 +511,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Re-sync app state whenever showDecommissioned toggle changes (skip initial mount)
+  useEffect(() => {
+    if (!showDecomMountedRef.current) {
+      showDecomMountedRef.current = true;
+      return;
+    }
+    void refreshAppState(['projects', 'inventory', 'scans', 'triage']);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showDecommissioned]);
 
   const startScan = async (params: {
     projectName: string;
@@ -1059,26 +1125,29 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const updateApplicationLifecycle = async (appName: string, status: 'Active' | 'Decommissioned' | 'Inactive') => {
     try {
-      await api.updateApplicationLifecycleStatus(appName, status);
+      const resp = await api.updateApplicationLifecycleStatus(appName, status);
+      const newStatus = resp?.lifecycle_status || status;
+      const targetLower = appName.toLowerCase().trim();
       setScansHistory((prev) =>
         prev.map((s) =>
-          s.targetProject.toLowerCase() === appName.toLowerCase()
-            ? { ...s, lifecycleStatus: status }
+          (s.targetProject || '').toLowerCase().trim() === targetLower ||
+          (s.appService || '').toLowerCase().trim() === targetLower
+            ? { ...s, lifecycleStatus: newStatus }
             : s
         )
       );
       setProjects((prev) =>
         prev.map((p) =>
-          p.name.toLowerCase() === appName.toLowerCase()
-            ? { ...p, lifecycleStatus: status }
+          p.name.toLowerCase().trim() === targetLower || p.id.toLowerCase().trim() === targetLower
+            ? { ...p, lifecycleStatus: newStatus }
             : p
         )
       );
-      void refreshAppState(['projects', 'scans']);
+      await refreshAppState(['projects', 'scans', 'inventory', 'triage']);
       addToast({
         type: 'success',
         title: 'Lifecycle Status Updated',
-        message: `Application "${appName}" marked as ${status}.`,
+        message: `Application "${appName}" marked as ${newStatus}.`,
       });
     } catch (err: any) {
       console.error('Failed to update application lifecycle status', err);
@@ -1355,6 +1424,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         exportSBOM,
         updateApplicationLifecycle,
         refreshAppState,
+        showDecommissioned,
+        setShowDecommissioned,
       }}
     >
       {children}

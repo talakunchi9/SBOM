@@ -48,8 +48,24 @@ async def bulk_upload(
         return error_response("TOO_MANY_ROWS", "file exceeds MAX_BULK_ROWS", rid, 400)
 
     bulk_service = request.app.state.bulk_service
+    org = org_from_request(request)
+    if project_name:
+        with request.app.state.db.lock:
+            p_row = request.app.state.db.execute(
+                """SELECT lifecycle_status FROM applications
+                   WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?))
+                   LIMIT 1""",
+                (org, project_name, project_name),
+            ).fetchone()
+            if p_row and str(p_row[0] or "").lower() == "decommissioned":
+                return error_response(
+                    "APPLICATION_DECOMMISSIONED",
+                    "Application is decommissioned. Mark it Active first.",
+                    rid,
+                    409,
+                )
     try:
-        aggregate = bulk_service.submit_bulk(org_from_request(request), project_name, file.filename, rows, errors)
+        aggregate = bulk_service.submit_bulk(org, project_name, file.filename, rows, errors)
     except Exception as exc:
         return error_response("SUBMIT_FAILED", str(exc), rid, 500)
     return envelope(aggregate, rid, 202)

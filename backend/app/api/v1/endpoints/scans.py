@@ -11,12 +11,28 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from app.api.common import catalog_error_response, envelope, error_response, org_from_request, owned_scan, rid_from_request, with_sources
 from app.catalog import CatalogError
 from app.repositories.store import public_scan
-from app.scans.orchestrator import CancelError, RescanError
+from app.scans.orchestrator import ApplicationDecommissionedError, CancelError, RescanError
 from app.services.scan_service import safe_upload_name
 from app.sources.workspace import is_supported_manifest, pack_folder, validate_repo_url
 
 log = logging.getLogger("bom")
 router = APIRouter(tags=["scans"])
+
+
+def is_app_decommissioned(db: Any, org: str, app_id_or_name: str) -> bool:
+    target = str(app_id_or_name or "").strip()
+    if not target or not org:
+        return False
+    with db.lock:
+        row = db.execute(
+            """SELECT lifecycle_status FROM applications
+               WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?))
+               LIMIT 1""",
+            (org, target, target),
+        ).fetchone()
+        if row:
+            return str(row[0] or "").strip().lower() == "decommissioned"
+    return False
 
 
 @router.post("/api/v1/scans/preflight-check")
@@ -189,6 +205,10 @@ async def local_scan(
     if bound is not None:
         project_name, application_name = bound.project_name, bound.application_name
 
+    target_app = project_id or project_name
+    if is_app_decommissioned(request.app.state.db, org, target_app):
+        return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 409)
+
     key = f"uploads/{org}/{uuid.uuid4()}-{safe_upload_name(upload_name)}"
     store.put("uploads", key, BytesIO(blob))
 
@@ -218,6 +238,8 @@ async def local_scan(
                 },
             }
         )
+    except ApplicationDecommissionedError as exc:
+        return error_response("APPLICATION_DECOMMISSIONED", str(exc), rid, 409)
     except Exception as exc:
         return error_response("CREATE_SCAN_FAILED", str(exc), rid, 400)
     return envelope({"scan_id": scan["id"], "status": scan["status"], "stage": scan["stage"]}, rid, 202)
@@ -252,6 +274,9 @@ async def github_scan(request: Request):
         return catalog_error_response(exc, rid)
     project_name = bound.project_name if bound else (body.get("project_name") or "")
     application_name = bound.application_name if bound else body.get("application_name")
+    target_app = body.get("project_id") or project_name
+    if is_app_decommissioned(request.app.state.db, org, target_app):
+        return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 409)
     version = body.get("version") or ""
     strategy = "VERSION_MANUAL"
     if not version:
@@ -279,6 +304,8 @@ async def github_scan(request: Request):
                 },
             }
         )
+    except ApplicationDecommissionedError as exc:
+        return error_response("APPLICATION_DECOMMISSIONED", str(exc), rid, 409)
     except Exception as exc:
         return error_response("CREATE_SCAN_FAILED", str(exc), rid, 400)
     return envelope({"scan_id": scan["id"], "status": scan["status"], "stage": scan.get("stage") or "QUEUED"}, rid, 202)
@@ -289,7 +316,8 @@ def list_scans(request: Request):
     scans = request.app.state.scans
     queue = request.app.state.queue
     rid = rid_from_request(request)
-    rows = with_sources(queue, scans.list_scans(org_from_request(request), 100))
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    rows = with_sources(queue, scans.list_scans(org_from_request(request), 100, include_decommissioned=inc_decom))
     return envelope([public_scan(row) for row in rows], rid)
 
 
@@ -341,7 +369,7 @@ def rescan(scan_id: str, request: Request):
     try:
         updated = orch.rescan(scan)
     except RescanError as exc:
-        status = 409 if exc.code == "SCAN_NOT_RESCANNABLE" else 400
+        status = 409 if exc.code in ("SCAN_NOT_RESCANNABLE", "APPLICATION_DECOMMISSIONED") else 400
         return error_response(exc.code, str(exc), rid, status)
     return envelope(
         {"scan_id": updated["id"], "status": updated["status"], "stage": updated["stage"]},

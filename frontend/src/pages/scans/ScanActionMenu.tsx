@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   MoreVertical,
@@ -13,6 +13,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import type { ScanJob } from '../../types';
+import { useAppState } from '../../context/AppStateContext';
+import { DecommissionConfirmModal } from '../../components/common/DecommissionConfirmModal';
 
 export interface ScanActionMenuProps {
   scan: ScanJob;
@@ -33,6 +35,7 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [exportExpanded, setExportExpanded] = useState(false);
+  const [isDecommissionModalOpen, setIsDecommissionModalOpen] = useState(false);
   const [menuCoords, setMenuCoords] = useState<{
     top?: number;
     bottom?: number;
@@ -42,9 +45,40 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
 
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const { scansHistory, projects } = useAppState();
 
-  const lifecycleLower = (scan.lifecycleStatus || 'Active').trim().toLowerCase();
-  const isDecommissioned = lifecycleLower === 'decommissioned' || lifecycleLower === 'inactive';
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projects || []) {
+      const pStatus = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (pStatus === 'decommissioned' || pStatus === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    }
+    return set;
+  }, [projects]);
+
+  const sStatus = (scan.lifecycleStatus || (scan as any).lifecycle_status || '').toLowerCase().trim();
+  const pKey = (scan.targetProject || '').toLowerCase().trim();
+  const isDecommissioned = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
+
+  const appModules = useMemo(() => {
+    const target = (scan.targetProject || '').toLowerCase();
+    const set = new Set<string>();
+    for (const s of scansHistory) {
+      if ((s.targetProject || '').toLowerCase() === target) {
+        if (s.appService) set.add(s.appService);
+      }
+    }
+    for (const p of projects) {
+      if (p.name.toLowerCase() === target) {
+        if ((p as any).module && (p as any).module !== 'Main') set.add((p as any).module);
+      }
+    }
+    if (scan.appService) set.add(scan.appService);
+    return Array.from(set).length > 0 ? Array.from(set) : ['Main'];
+  }, [scan, scansHistory, projects]);
 
   const updatePosition = () => {
     if (!buttonRef.current) return;
@@ -351,19 +385,21 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     setIsOpen(false);
-                    const current = (scan.lifecycleStatus || 'Active').toLowerCase();
-                    const nextStatus: 'Active' | 'Decommissioned' = current === 'active' ? 'Decommissioned' : 'Active';
-                    onToggleLifecycle(scan, nextStatus);
+                    if (!isDecommissioned) {
+                      setIsDecommissionModalOpen(true);
+                    } else {
+                      onToggleLifecycle(scan, 'Active');
+                    }
                   }}
                   className="w-full text-left px-3 py-2 text-xs font-semibold rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors cursor-pointer group"
                 >
                   <div
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform ${(scan.lifecycleStatus || 'Active').toLowerCase() === 'active'
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform ${!isDecommissioned
                         ? 'bg-rose-100/80 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
                         : 'bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
                       }`}
                   >
-                    {(scan.lifecycleStatus || 'Active').toLowerCase() === 'active' ? (
+                    {!isDecommissioned ? (
                       <Power className="w-3.5 h-3.5" />
                     ) : (
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -371,12 +407,12 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="font-bold text-gray-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                      {(scan.lifecycleStatus || 'Active').toLowerCase() === 'active'
+                      {!isDecommissioned
                         ? 'Decommission'
                         : 'Mark Active'}
                     </div>
                     <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
-                      {(scan.lifecycleStatus || 'Active').toLowerCase() === 'active'
+                      {!isDecommissioned
                         ? 'Set lifecycle status to Decommissioned'
                         : 'Set lifecycle status to Active'}
                     </div>
@@ -387,6 +423,20 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Decommission Confirmation Dialog */}
+      {onToggleLifecycle && (
+        <DecommissionConfirmModal
+          isOpen={isDecommissionModalOpen}
+          onClose={() => setIsDecommissionModalOpen(false)}
+          onConfirm={() => {
+            setIsDecommissionModalOpen(false);
+            onToggleLifecycle(scan, 'Decommissioned');
+          }}
+          appName={scan.targetProject || scan.appService || 'Application'}
+          modules={appModules}
+        />
+      )}
     </div>
   );
 };

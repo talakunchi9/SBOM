@@ -16,7 +16,9 @@ CLASSIFIER_BY_SOURCE = {
 
 
 class _ScanStore(Protocol):
-    def list_scans(self, org_id: str, limit: int = 100) -> list[dict[str, Any]]: ...
+    def list_scans(
+        self, org_id: str, limit: int = 100, include_decommissioned: bool = False
+    ) -> list[dict[str, Any]]: ...
 
 
 class _BomStore(Protocol):
@@ -31,31 +33,41 @@ def list_projects(
     q: str = "",
     status: str = "",
     limit: int = 500,
+    include_decommissioned: bool = False,
 ) -> dict[str, Any]:
     """Build summary KPIs and project rows from scans for one organization."""
-    rows = scans.list_scans(org_id, limit=limit)
+    rows = scans.list_scans(org_id, limit=limit, include_decommissioned=include_decommissioned)
     groups: dict[str, dict[str, Any]] = {}
 
     # Query application metadata from database if available
     app_meta: dict[str, dict[str, Any]] = {}
     try:
-        if hasattr(scans, "db"):
+        if hasattr(scans, "db") and getattr(scans, "db", None) is not None:
             db_apps = scans.db.execute(
                 """SELECT id, name, technical_owner, business_owner, development_type, lifecycle_status
                    FROM applications WHERE organization_id = ?""",
                 (org_id,),
             ).fetchall()
             for r in db_apps:
+                try:
+                    r_id = str(r["id"] if "id" in r else r[0])
+                    r_name = str(r["name"] if "name" in r else r[1])
+                    r_tech = str((r["technical_owner"] if "technical_owner" in r else r[2]) or "").strip()
+                    r_biz = str((r["business_owner"] if "business_owner" in r else r[3]) or "").strip()
+                    r_dev = str((r["development_type"] if "development_type" in r else r[4]) or "internal").strip()
+                    r_life = str((r["lifecycle_status"] if "lifecycle_status" in r else r[5]) or "Active").strip()
+                except Exception:
+                    continue
                 m = {
-                    "id": str(r[0]),
-                    "name": str(r[1]),
-                    "technical_owner": str(r[2] or "").strip(),
-                    "business_owner": str(r[3] or "").strip(),
-                    "development_type": str(r[4] or "internal").strip(),
-                    "lifecycle_status": str(r[5] or "Active").strip(),
+                    "id": r_id,
+                    "name": r_name,
+                    "technical_owner": r_tech,
+                    "business_owner": r_biz,
+                    "development_type": r_dev,
+                    "lifecycle_status": r_life,
                 }
-                app_meta[str(r[0])] = m
-                app_meta[str(r[1]).lower()] = m
+                app_meta[r_id] = m
+                app_meta[r_name.lower().strip()] = m
     except Exception:
         pass
 
@@ -100,11 +112,27 @@ def list_projects(
 
     for group in groups.values():
         scan_rows = group["scan_rows"]
+        latest = _latest_scan(scan_rows) if scan_rows else {}
+        app_name = group["name"]
+        cat_pid = str(latest.get("catalog_project_id") or "").strip() if latest else ""
+        meta = (
+            (app_meta.get(cat_pid) if cat_pid else None)
+            or app_meta.get(app_name.lower().strip())
+            or app_meta.get((group.get("module") or "").lower().strip())
+            or {}
+        )
+        lifecycle_status = (
+            meta.get("lifecycle_status")
+            or latest.get("lifecycle_status")
+            or ("Decommissioned" if any((s.get("lifecycle_status") or "").lower() == "decommissioned" for s in scan_rows) else "Active")
+        )
+        if not include_decommissioned and lifecycle_status.strip().lower() == "decommissioned":
+            continue
+
         total_scans += len(scan_rows)
         completed = [s for s in scan_rows if (s.get("status") or "").upper() == "COMPLETED" and s.get("snapshot_id")]
         sbom_files += len({s["snapshot_id"] for s in completed if s.get("snapshot_id")})
 
-        latest = _latest_scan(scan_rows)
         latest_done = latest_done_map.get(group["id"])
         sid = latest_done.get("snapshot_id") if latest_done else None
         if sid and sid in batch_stats:
@@ -121,9 +149,6 @@ def list_projects(
         sources = sorted(group["sources"])
         classifier = CLASSIFIER_BY_SOURCE.get(sources[0] if sources else "", "Service / Microservice")
         tags = _tags(sources, classifier)
-        app_name = group["name"]
-        meta = app_meta.get(app_name.lower()) or app_meta.get((group.get("module") or "").lower()) or {}
-        lifecycle_status = meta.get("lifecycle_status") or "Active"
         business_owner = meta.get("business_owner") or ""
         technical_owner = meta.get("technical_owner") or ""
         ownership = _resolve_ownership(app_name, app_meta, latest)

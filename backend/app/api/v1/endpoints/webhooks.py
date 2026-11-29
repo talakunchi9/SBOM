@@ -7,7 +7,11 @@ import uuid
 from fastapi import APIRouter, Request
 
 from app.api.common import envelope, error_response, org_from_request, rid_from_request, valid_signature
+from app.scans.orchestrator import ApplicationDecommissionedError
 from app.sources.workspace import validate_repo_url
+import logging
+
+log = logging.getLogger("bom")
 
 router = APIRouter(tags=["webhooks"])
 
@@ -66,6 +70,34 @@ async def webhook(request: Request):
     if ref.startswith("refs/heads/"):
         branch = ref[len("refs/heads/") :]
     after = payload.get("after") or ""
+
+    # Check if target application is decommissioned (match full_name or short name)
+    app_target = full_name.split("/")[-1] if "/" in full_name else full_name
+    is_decom = False
+    with db.lock:
+        row = db.execute(
+            """SELECT lifecycle_status FROM applications
+               WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?) OR id = ? OR LOWER(name) = LOWER(?))
+               LIMIT 1""",
+            (org, full_name, full_name, app_target, app_target),
+        ).fetchone()
+        if row and str(row[0] or "").lower() == "decommissioned":
+            is_decom = True
+        if not is_decom:
+            r2 = db.execute(
+                """SELECT a.lifecycle_status FROM scans s
+                   JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+                   WHERE s.organization_id = ? AND (s.repository_url = ? OR s.repository_url = ?)
+                   LIMIT 1""",
+                (org, url, url + ".git"),
+            ).fetchone()
+            if r2 and str(r2[0] or "").lower() == "decommissioned":
+                is_decom = True
+
+    if is_decom:
+        log.info("Skipping webhook push for decommissioned application %s (%s)", full_name, url)
+        return envelope({"status": "skipped", "reason": "Application is decommissioned. Mark it Active first."}, rid)
+
     try:
         scan = orch.create_scan(
             {
@@ -86,6 +118,9 @@ async def webhook(request: Request):
                 },
             }
         )
+    except ApplicationDecommissionedError as exc:
+        log.info("Skipping webhook push for decommissioned application %s: %s", full_name, exc)
+        return envelope({"status": "skipped", "reason": "Application is decommissioned. Mark it Active first."}, rid)
     except Exception as exc:
         return error_response("SCAN_CREATE_FAILED", str(exc), rid, 500)
     return envelope({"status": "queued", "scan_id": scan["id"]}, rid)

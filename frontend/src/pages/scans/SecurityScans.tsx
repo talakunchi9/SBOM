@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate, NavLink } from 'react-router-dom';
 import {
   Folder,
@@ -72,7 +73,31 @@ import { ScanSchedulesTab, CreateScheduleModal, type ScanScheduleItem } from './
 export const SecurityScans: React.FC = () => {
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
-  const { startScan, rescanScan, cancelScan, activeScan, scansHistory, exportSBOM, updateApplicationLifecycle, addToast } = useAppState();
+  const {
+    startScan,
+    rescanScan,
+    cancelScan,
+    activeScan,
+    scansHistory,
+    projects,
+    exportSBOM,
+    updateApplicationLifecycle,
+    addToast,
+    showDecommissioned,
+    setShowDecommissioned,
+  } = useAppState();
+
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projects || []) {
+      const pStatus = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (pStatus === 'decommissioned' || pStatus === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    }
+    return set;
+  }, [projects]);
 
   // Active sub-page tab: 'table' | 'new' | 'live' | 'history' | 'schedules'
   const validTabs = ['table', 'new', 'live', 'history', 'schedules'] as const;
@@ -95,21 +120,27 @@ export const SecurityScans: React.FC = () => {
   const [scanTypeFilter, setScanTypeFilter] = useState('All');
   const [showScanFilters, setShowScanFilters] = useState(false);
 
-  const filteredScans = scansHistory.filter((s) => {
-    const q = scanSearch.toLowerCase();
-    const matchSearch =
-      !q ||
-      s.targetProject.toLowerCase().includes(q) ||
-      (s.appService && s.appService.toLowerCase().includes(q)) ||
-      s.scanType.toLowerCase().includes(q) ||
-      ((s as any).requestedBy && (s as any).requestedBy.toLowerCase().includes(q)) ||
-      s.status.toLowerCase().includes(q);
-    const matchStatus = scanStatusFilter === 'All'
-      || s.status === scanStatusFilter
-      || (scanStatusFilter === 'running' && s.status === 'analyzing');
-    const matchType = scanTypeFilter === 'All' || s.scanType === scanTypeFilter;
-    return matchSearch && matchStatus && matchType;
-  });
+  const filteredScans = useMemo(() => {
+    return scansHistory.filter((s) => {
+      const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      const pKey = (s.targetProject || '').toLowerCase().trim();
+      const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
+      if (!showDecommissioned && isDecom) return false;
+      const q = scanSearch.toLowerCase();
+      const matchSearch =
+        !q ||
+        s.targetProject.toLowerCase().includes(q) ||
+        (s.appService && s.appService.toLowerCase().includes(q)) ||
+        s.scanType.toLowerCase().includes(q) ||
+        ((s as any).requestedBy && (s as any).requestedBy.toLowerCase().includes(q)) ||
+        s.status.toLowerCase().includes(q);
+      const matchStatus = scanStatusFilter === 'All'
+        || s.status === scanStatusFilter
+        || (scanStatusFilter === 'running' && s.status === 'analyzing');
+      const matchType = scanTypeFilter === 'All' || s.scanType === scanTypeFilter;
+      return matchSearch && matchStatus && matchType;
+    });
+  }, [scansHistory, showDecommissioned, decommAppNames, scanSearch, scanStatusFilter, scanTypeFilter]);
 
   // Security Scans Table Pagination State
   const [scanPage, setScanPage] = useState<number>(1);
@@ -124,7 +155,9 @@ export const SecurityScans: React.FC = () => {
   const safeScanPage = Math.min(Math.max(1, scanPage), totalScanPages);
   const scanStartIndex = (safeScanPage - 1) * scanPageSize;
   const scanEndIndex = Math.min(scanStartIndex + scanPageSize, totalScans);
-  const paginatedScans = filteredScans.slice(scanStartIndex, scanEndIndex);
+  const paginatedScans = useMemo(() => {
+    return filteredScans.slice(scanStartIndex, scanEndIndex);
+  }, [filteredScans, scanStartIndex, scanEndIndex]);
 
   const handleResetScanFilters = () => {
     setScanSearch('');
@@ -998,16 +1031,18 @@ export const SecurityScans: React.FC = () => {
     }
   };
 
-  const filteredHistory = scansHistory.filter((s) => {
-    const matchSearch =
-      !historySearch ||
-      s.targetProject.toLowerCase().includes(historySearch.toLowerCase()) ||
-      s.id.toLowerCase().includes(historySearch.toLowerCase());
-    const matchStatus = historyStatusFilter === 'All'
-      || s.status === historyStatusFilter
-      || (historyStatusFilter === 'running' && s.status === 'analyzing');
-    return matchSearch && matchStatus;
-  });
+  const filteredHistory = useMemo(() => {
+    return scansHistory.filter((s) => {
+      const matchSearch =
+        !historySearch ||
+        s.targetProject.toLowerCase().includes(historySearch.toLowerCase()) ||
+        s.id.toLowerCase().includes(historySearch.toLowerCase());
+      const matchStatus = historyStatusFilter === 'All'
+        || s.status === historyStatusFilter
+        || (historyStatusFilter === 'running' && s.status === 'analyzing');
+      return matchSearch && matchStatus;
+    });
+  }, [scansHistory, historySearch, historyStatusFilter]);
 
   const SCHEDULES_STORAGE_KEY = 'squad1_sbom_schedules';
 
@@ -2315,7 +2350,7 @@ export const SecurityScans: React.FC = () => {
       />
 
       {/* Local Source Upload Tabbed Modal (Matches User Reference Image) */}
-      {localUploadModalOpen && (
+      {localUploadModalOpen && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div className="bg-white dark:bg-[#111827] rounded-xl max-w-xl w-full shadow-2xl border border-gray-200 dark:border-gray-800 overflow-hidden">
             {/* Tab Bar Header */}
@@ -2602,11 +2637,12 @@ export const SecurityScans: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Rescan Options Modal (Scenario 10) */}
-      {rescanTargetJob && (
+      {rescanTargetJob && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-850/50">
@@ -2756,11 +2792,12 @@ export const SecurityScans: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* PRE-SCAN DUPLICATE DETECTED WARNING MODAL */}
-      {duplicateWarning?.isOpen && (
+      {duplicateWarning?.isOpen && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-[#111C2E] border border-gray-200 dark:border-gray-800 rounded-2xl max-w-md w-full p-6 shadow-2xl relative animate-in fade-in zoom-in-95 duration-150">
 
@@ -2849,7 +2886,8 @@ export const SecurityScans: React.FC = () => {
             </div>
 
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

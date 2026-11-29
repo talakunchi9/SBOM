@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Filter, FolderGit2, Play, RotateCcw, Search, User } from 'lucide-react';
 import type { ScanJob } from '../../../types';
 import { displayStatus, formatScanTimestamp12h } from '../scanProgress';
 import { ScanActionMenu } from '../ScanActionMenu';
 import { TablePagination } from '../../../components/common/TablePagination';
+import { useAppState } from '../../../context/AppStateContext';
 
 interface ScansTableTabProps {
   scanSearch: string;
@@ -54,6 +55,19 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
   onRescan,
   onToggleLifecycle,
 }) => {
+  const { showDecommissioned, setShowDecommissioned, projects } = useAppState();
+
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projects || []) {
+      const pStatus = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (pStatus === 'decommissioned' || pStatus === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    }
+    return set;
+  }, [projects]);
   return (
     <div className="space-y-6">
       {/* Search & Action Bar */}
@@ -90,8 +104,17 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
             </button>
           </div>
 
-          {/* Right: ONLY ONE BUTTON: Launch Scan */}
+          {/* Right: Toggle & Launch Scan */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <label className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 select-none shadow-2xs">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
             <button
               onClick={onLaunchScan}
               className="px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg flex items-center gap-1.5 shadow-sm shadow-blue-500/20 cursor-pointer transition-all whitespace-nowrap"
@@ -230,16 +253,17 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                     {/* LIFECYCLE STATUS */}
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       {(() => {
-                        const statusStr = (s.lifecycleStatus || 'Active').trim();
-                        const isDecom = statusStr.toLowerCase() === 'decommissioned' || statusStr.toLowerCase() === 'inactive';
+                        const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+                        const pKey = (s.targetProject || '').toLowerCase().trim();
+                        const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
                         const isActive = !isDecom;
                         return (
                           <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                             isActive
                               ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
-                              : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60'
                           }`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-slate-500'}`} />
+                            <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                             {isActive ? 'Active' : 'Decommissioned'}
                           </span>
                         );

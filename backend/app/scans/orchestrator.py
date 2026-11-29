@@ -7,6 +7,7 @@ import json
 import math
 import uuid
 from datetime import timedelta
+from typing import Any
 
 from app.scanner import pipeline as scanner
 from app.core.config import Config
@@ -43,6 +44,12 @@ class ScanCancelled(Exception):
     pass
 
 
+class ApplicationDecommissionedError(Exception):
+    def __init__(self, message: str = "Application is decommissioned. Mark it Active first.") -> None:
+        super().__init__(message)
+        self.code = "APPLICATION_DECOMMISSIONED"
+
+
 class Orchestrator:
     def __init__(self, cfg: Config, scans: ScanRepo, boms: BomRepo, queue: JobQueue, store: LocalStore, creds: Credentials, audit: Audit, vulns: VulnProvider) -> None:
         self.cfg = cfg
@@ -60,7 +67,27 @@ class Orchestrator:
             cfg.archive_max_compression_ratio,
         )
 
+    def _is_app_decommissioned(self, org: str, target: str) -> bool:
+        target = str(target or "").strip()
+        if not target or not org:
+            return False
+        if hasattr(self.scans, "db"):
+            with self.scans.db.lock:
+                row = self.scans.db.execute(
+                    """SELECT lifecycle_status FROM applications
+                       WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?))
+                       LIMIT 1""",
+                    (org, target, target),
+                ).fetchone()
+                if row:
+                    return str(row[0] or "").strip().lower() == "decommissioned"
+        return False
+
     def create_scan(self, data: dict) -> dict:
+        org = data.get("organization_id") or ""
+        target_app = data.get("catalog_project_id") or data.get("project_id") or ""
+        if self._is_app_decommissioned(org, target_app):
+            raise ApplicationDecommissionedError("Application is decommissioned. Mark it Active first.")
         bom_type = data.get("bom_type") or "SBOM"
         source_type = data["source_type"]
         if bom_type != "SBOM":
@@ -121,6 +148,10 @@ class Orchestrator:
         return scan
 
     def rescan(self, scan: dict) -> dict:
+        org = scan.get("organization_id") or ""
+        target_app = scan.get("catalog_project_id") or scan.get("project_id") or ""
+        if self._is_app_decommissioned(org, target_app):
+            raise RescanError("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.")
         if scan["status"] not in ("COMPLETED", "FAILED", "DEAD_LETTER", "CANCELLED"):
             raise RescanError("SCAN_NOT_RESCANNABLE", "only completed or failed scans can be rescanned")
         job = self.queue.get_for_scan(scan["id"])
@@ -213,11 +244,22 @@ class Orchestrator:
                 )
                 self._stage(scan["id"], "NORMALIZING", "normalising components")
                 scanner.normalize(snap)
-                self._stage(scan["id"], "ANALYZING_VULNERABILITIES", "correlating vulnerabilities")
+                self._stage(scan["id"], "VULN_LOOKUP", "correlating vulnerabilities")
                 try:
                     self.vulns.correlate(snap)
                 except Exception as exc:
-                    self._stage(scan["id"], "ANALYZING_VULNERABILITIES", "vulnerability correlation failed: " + str(exc))
+                    self._fail(
+                        scan,
+                        "VULN_LOOKUP_FAILED",
+                        f"Vulnerability lookup failed: {exc}",
+                        retryable=True,
+                        stage="VULN_LOOKUP",
+                    )
+                    raise TerminalError(f"Vulnerability lookup failed: {exc}") from exc
+                if not (snap.get("raw_metadata") or {}).get("vuln_lookup_completed"):
+                    msg = "Vulnerability lookup did not complete"
+                    self._fail(scan, "VULN_LOOKUP_FAILED", msg, retryable=True, stage="VULN_LOOKUP")
+                    raise TerminalError(msg)
                 self._stage(scan["id"], "GENERATING_SBOM", "persisting snapshot")
                 try:
                     self.boms.save_snapshot(snap)
@@ -230,15 +272,18 @@ class Orchestrator:
         except RetryableError:
             self._fail(scan, "PERSIST_FAILED", "could not persist snapshot", retryable=True)
             raise
+        except TerminalError as exc:
+            if "Vulnerability lookup" not in str(exc):
+                self._fail(scan, "UNSUPPORTED_SOURCE", str(exc), retryable=False)
+            raise
         except Exception as exc:
             code = "SOURCE_PREPARE_FAILED" if "workspace" not in locals() else "SCANNER_FAILED"
-            if isinstance(exc, TerminalError):
-                code = "UNSUPPORTED_SOURCE"
             self._fail(scan, code, str(exc), retryable=False)
             raise TerminalError(str(exc)) from exc
         self._ensure_active(scan["id"])
         self.scans.mark_completed(scan["id"], snap["id"])
-        if self.scans.get_scan(scan["id"])["status"] == "CANCELLED":
+        current_scan = self.scans.get_scan(scan["id"])
+        if current_scan is not None and current_scan.get("status") == "CANCELLED":
             raise ScanCancelled("scan cancelled")
         added = len(snap.get("components") or [])
         skipped = int(snap.get("components_skipped") or 0)
@@ -267,6 +312,11 @@ class Orchestrator:
 
 
     def _auto_close_remediated_vulnerabilities(self, scan: dict[str, Any], snap: dict[str, Any]) -> int:
+        raw_meta = snap.get("raw_metadata") or {}
+        if raw_meta.get("vuln_lookup_completed") is False:
+            return 0
+        if "vuln_lookup_completed" not in raw_meta and not isinstance(raw_meta.get("vulnerability_matches"), list):
+            return 0
         db = self.boms.db
         org_id = scan.get("organization_id") or "default"
         project_name = scan.get("project_id") or ""
@@ -274,24 +324,49 @@ class Orchestrator:
         if not project_name:
             return 0
 
+        scan_meta = db.execute(
+            "SELECT catalog_project_id, catalog_application_id FROM scans WHERE id = ?",
+            (scan["id"],),
+        ).fetchone()
+        cat_proj_id = str(scan_meta["catalog_project_id"] or "").strip() if scan_meta else ""
+        cat_app_id = str(scan_meta["catalog_application_id"] or "").strip() if scan_meta else ""
+
+        proj_clause = (
+            "(s.catalog_project_id = ? OR LOWER(s.project_id) = LOWER(?))"
+            if cat_proj_id
+            else "LOWER(s.project_id) = LOWER(?)"
+        )
+        proj_params: list[Any] = [cat_proj_id, project_name] if cat_proj_id else [project_name]
+
+        if cat_app_id:
+            app_clause = "(s.catalog_application_id = ? OR LOWER(s.application_id) = LOWER(?))"
+            app_params: list[Any] = [cat_app_id, app_name]
+        elif app_name:
+            app_clause = "LOWER(s.application_id) = LOWER(?)"
+            app_params = [app_name]
+        else:
+            app_clause = "1=1"
+            app_params = []
+
         prior_row = db.execute(
-            """SELECT s.id AS sbom_id, s.scan_id
-               FROM sboms s
-               JOIN scans sc ON sc.id = s.scan_id
-               WHERE s.organization_id = ?
-                 AND (s.project_id = ? OR LOWER(s.project_id) = LOWER(?))
-                 AND (? = '' OR s.application_id = ? OR LOWER(s.application_id) = LOWER(?))
-                 AND LOWER(sc.scan_status) = 'completed'
-                 AND s.id != ?
-               ORDER BY s.generated_at DESC
-               LIMIT 1""",
-            (org_id, project_name, project_name, app_name, app_name, app_name, snap["id"]),
+            f"""SELECT s.id AS sbom_id, s.scan_id, s.project_id AS prior_project_name, s.application_id AS prior_app_name
+                FROM sboms s
+                JOIN scans sc ON sc.id = s.scan_id
+                WHERE s.organization_id = ?
+                  AND {proj_clause}
+                  AND {app_clause}
+                  AND LOWER(sc.scan_status) = 'completed'
+                  AND s.id != ?
+                ORDER BY s.generated_at DESC
+                LIMIT 1""",
+            (org_id, *proj_params, *app_params, snap["id"]),
         ).fetchone()
 
         if not prior_row:
             return 0
 
         prior_sbom_id = prior_row["sbom_id"]
+        prior_project_name = prior_row["prior_project_name"] or project_name
 
         curr_findings = db.execute(
             """SELECT DISTINCT UPPER(v.vulnerability_key) AS vuln_key
@@ -311,10 +386,10 @@ class Orchestrator:
                LEFT JOIN vulnerability_triage t
                  ON UPPER(t.vulnerability_key) = UPPER(v.vulnerability_key)
                 AND t.organization_id = ?
-                AND (t.project_name = ? OR t.project_name = '')
+                AND (t.project_name = ? OR t.project_name = ? OR t.project_name = '')
                WHERE f.sbom_id = ?
                  AND COALESCE(t.status, f.status, 'Open') IN ('Open', 'In Progress')""",
-            (org_id, project_name, prior_sbom_id),
+            (org_id, project_name, prior_project_name, prior_sbom_id),
         ).fetchall()
 
         closed_count = 0
@@ -369,11 +444,11 @@ class Orchestrator:
         self.scans.record_event(scan_id, stage, message)
         self.scans.set_stage(scan_id, stage)
 
-    def _fail(self, scan: dict, code: str, message: str, retryable: bool) -> None:
+    def _fail(self, scan: dict, code: str, message: str, retryable: bool, stage: str = "FAILED") -> None:
         self._ensure_active(scan["id"])
-        self._stage(scan["id"], "FAILED", f"{code}: {message}")
-        self.scans.mark_failed(scan["id"], code, message)
-        self.audit.record("SCAN_FAILED", organization_id=scan["organization_id"], scan_id=scan["id"], metadata={"code": code, "message": message})
+        self._stage(scan["id"], stage, f"{code}: {message}")
+        self.scans.mark_failed(scan["id"], code, message, stage=stage)
+        self.audit.record("SCAN_FAILED", organization_id=scan["organization_id"], scan_id=scan["id"], metadata={"code": code, "message": message, "stage": stage})
 
 
 def idempotency_key(data: dict, scanner_name: str, scanner_version: str) -> str:

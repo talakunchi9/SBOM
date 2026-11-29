@@ -90,6 +90,23 @@ class BulkScanService:
                 try:
                     project_name = row["project_name"] or project
                     application_name = row["application_name"]
+                    with self.db.lock:
+                        p_row = self.db.execute(
+                            """SELECT lifecycle_status FROM applications
+                               WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?))
+                               LIMIT 1""",
+                            (org, project_name, project_name),
+                        ).fetchone()
+                    if p_row and str(p_row[0] or "").lower() == "decommissioned":
+                        status = "FAILED"
+                        error_code = "APPLICATION_DECOMMISSIONED"
+                        error_message = "Application is decommissioned. Mark it Active first."
+                        errors.append({"row": row["row_number"], "field": "project_name", "code": error_code, "message": error_message})
+                        scan_id = self.insert_bulk_row(
+                            org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
+                        )
+                        continue
+
                     if project_name and application_name:
                         catalog.ensure_named(org, project_name, application_name)
                     scan = self.orch.create_scan(
@@ -116,7 +133,7 @@ class BulkScanService:
                     )
                 except Exception as exc:
                     status = "FAILED"
-                    error_code = "SCAN_CREATE_FAILED"
+                    error_code = getattr(exc, "code", "SCAN_CREATE_FAILED")
                     error_message = str(exc)
                     errors.append({"row": row["row_number"], "field": "repository_url", "code": error_code, "message": error_message})
                     scan_id = self.insert_bulk_row(

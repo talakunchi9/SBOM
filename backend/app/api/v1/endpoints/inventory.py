@@ -15,8 +15,14 @@ router = APIRouter(tags=["inventory"])
 def list_inventory(request: Request, limit: int = 200, cursor: str = ""):
     boms = request.app.state.boms
     rid = rid_from_request(request)
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
     try:
-        page = boms.list_inventory_components(org_from_request(request), limit=limit, cursor=cursor or None)
+        page = boms.list_inventory_components(
+            org_from_request(request),
+            limit=limit,
+            cursor=cursor or None,
+            include_decommissioned=inc_decom,
+        )
     except ValueError as exc:
         return error_response("INVALID_INPUT", str(exc), rid, 400)
     return envelope(page, rid)

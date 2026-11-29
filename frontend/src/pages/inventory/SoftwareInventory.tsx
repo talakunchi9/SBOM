@@ -35,6 +35,7 @@ import { ComponentFieldType, LicenseType, Severity, Ecosystem } from '../../type
 import { parseUploadedSbom, type ParsedSbomUpload } from './parseUploadedSbom';
 import { UploadInventoryModal } from './UploadInventoryModal';
 import { TablePagination } from '../../components/common/TablePagination';
+import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
 import { PackageHistoryDrawer } from './components/PackageHistoryDrawer';
 import { InventoryAuditLogDrawer } from './components/InventoryAuditLogDrawer';
 import { PackageOccurrencesDrawer } from './components/PackageOccurrencesDrawer';
@@ -69,7 +70,7 @@ export const SoftwareInventory: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { addToast, components, projects, scansHistory, vulnerabilities, setAddDependencyModalOpen, addComponents, deleteComponent } = useAppState();
+  const { addToast, components, projects, scansHistory, vulnerabilities, setAddDependencyModalOpen, addComponents, deleteComponent, showDecommissioned, setShowDecommissioned } = useAppState();
   const tabSearch = location.search;
 
   // Memoized map of component occurrences across vulnerability findings
@@ -276,54 +277,95 @@ export const SoftwareInventory: React.FC = () => {
   const [parsedSbom, setParsedSbom] = useState<ParsedSbomUpload | null>(null);
   const [sbomParseError, setSbomParseError] = useState<string | null>(null);
 
-  // Catalog components with Project Name, Project Application, File Name, and Scan ID
-  const mockComponents: Array<{
-    id: string;
-    projectName: string;
-    projectApplication: string;
-    scanId?: string;
-    name: string;
-    packageName: string;
-    version: string;
-    fieldType: string;
-    fileName: string;
-    license: string;
-    vulnerabilities: number;
-    purl: string;
-    riskLevel: string;
-    riskBadge: string;
-    ecosystem: string;
-    directDependency: boolean;
-  }> = (components || []).map((comp) => {
-    const proj = (projects || []).find((p) => p.name === comp.project);
-    return {
-      id: comp.id,
-      projectName: comp.project || proj?.name || '',
-      projectApplication: comp.projectApplication || proj?.component || '',
-      scanId: comp.scanId,
-      name: comp.name,
-      packageName: comp.packageName || comp.name,
-      version: comp.version,
-      fieldType: comp.fieldType || 'Library',
-      fileName: comp.fileName || comp.fieldType || 'package.json',
-      license: comp.license,
-      vulnerabilities: comp.cves || 0,
-      purl: comp.purl,
-      riskLevel: comp.risk,
-      ecosystem: comp.ecosystem || 'npm',
-      directDependency: comp.directDependency !== undefined ? comp.directDependency : true,
-      riskBadge:
-        comp.risk === 'Critical'
-          ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300'
-          : comp.risk === 'High'
-            ? 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300'
-            : comp.risk === 'Medium'
-              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
-              : comp.risk === 'Low'
-                ? 'bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300',
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
+
+  // Build a lookup from vulnerabilities for components loaded from inventory_components
+  const vulnStatsByPkg = useMemo(() => {
+    const rank = (sev: string) => {
+      switch ((sev || '').toLowerCase()) {
+        case 'critical': return 4;
+        case 'high': return 3;
+        case 'medium': return 2;
+        case 'low': return 1;
+        default: return 0;
+      }
     };
-  });
+    const riskFrom = (r: number): 'Critical' | 'High' | 'Medium' | 'Low' | 'Safe' =>
+      r === 4 ? 'Critical' : r === 3 ? 'High' : r === 2 ? 'Medium' : r === 1 ? 'Low' : 'Safe';
+    const map = new Map<string, { count: number; maxRank: number; risk: 'Critical' | 'High' | 'Medium' | 'Low' | 'Safe' }>();
+    for (const v of vulnerabilities || []) {
+      if ((v.status || '').toLowerCase() === 'closed' || (v.status || '').toLowerCase() === 'remediated') continue;
+      const pkg = (v.package || '').toLowerCase().trim();
+      const ver = (v.version || '').toLowerCase().trim();
+      const proj = (v.project || '').toLowerCase().trim();
+      const keys = [`${proj}|${pkg}|${ver}`, `|${pkg}|${ver}`];
+      const r = rank(v.severity);
+      for (const k of keys) {
+        const cur = map.get(k) || { count: 0, maxRank: 0, risk: 'Safe' as const };
+        const nextRank = Math.max(cur.maxRank, r);
+        map.set(k, { count: cur.count + 1, maxRank: nextRank, risk: riskFrom(nextRank) });
+      }
+    }
+    return map;
+  }, [vulnerabilities]);
+
+  // Catalog components with Project Name, Project Application, File Name, and Scan ID
+  const mockComponents = useMemo(() => {
+    const base = (components || []).filter((comp) => {
+      if (showDecommissioned) return true;
+      const pName = (comp.project || '').toLowerCase().trim();
+      const aName = (comp.projectApplication || '').toLowerCase().trim();
+      return !decommAppNames.has(pName) && !decommAppNames.has(aName);
+    });
+
+    return base.map((comp) => {
+      const proj = (projects || []).find((p) => p.name === comp.project);
+      const pkgKey = (comp.packageName || comp.name || '').toLowerCase().trim();
+      const verKey = (comp.version || '').toLowerCase().trim();
+      const projKey = (comp.project || proj?.name || '').toLowerCase().trim();
+      const vStat = vulnStatsByPkg.get(`${projKey}|${pkgKey}|${verKey}`) || vulnStatsByPkg.get(`|${pkgKey}|${verKey}`);
+      const cveCount = comp.cves && comp.cves > 0 ? comp.cves : (vStat?.count || 0);
+      const effectiveRisk = comp.risk && comp.risk !== 'Safe' ? comp.risk : (vStat?.risk || comp.risk || 'Safe');
+      return {
+        id: comp.id,
+        projectName: comp.project || proj?.name || '',
+        projectApplication: comp.projectApplication || proj?.component || '',
+        scanId: comp.scanId,
+        name: comp.name,
+        packageName: comp.packageName || comp.name,
+        version: comp.version,
+        fieldType: comp.fieldType || 'Library',
+        fileName: comp.fileName || comp.fieldType || 'package.json',
+        license: comp.license,
+        vulnerabilities: cveCount,
+        purl: comp.purl,
+        riskLevel: effectiveRisk,
+        ecosystem: comp.ecosystem || 'npm',
+        directDependency: comp.directDependency !== undefined ? comp.directDependency : true,
+        riskBadge:
+          effectiveRisk === 'Critical'
+            ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300'
+            : effectiveRisk === 'High'
+              ? 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300'
+              : effectiveRisk === 'Medium'
+                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
+                : effectiveRisk === 'Low'
+                  ? 'bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300',
+      };
+    });
+  }, [components, projects, showDecommissioned, decommAppNames, vulnStatsByPkg]);
 
   // Grouped options for the scope selector dropdown:
   // 1. Projects (all microservices aggregated)
@@ -434,52 +476,56 @@ export const SoftwareInventory: React.FC = () => {
     return projectFilter && projectFilter !== 'All Projects' ? projectFilter : '';
   }, [appFilter, scanFilter, scopeOptions, scansHistory, projectFilter]);
 
-  const handleScopeChange = (val: string) => {
+  const handleScopeChange = (nextScope: ScopeValue | string) => {
     const params = new URLSearchParams(searchParams);
-    if (val === 'All Projects' || val === 'all') {
+    if (typeof nextScope === 'string') {
+      if (nextScope === 'All Projects' || nextScope === 'all') {
+        params.delete('project');
+        params.delete('scan');
+        params.delete('app');
+        setProjectFilter('All Projects');
+        setScanFilter('all');
+        setAppFilter('all');
+      }
+      setSearchParams(params, { replace: true });
+      setCurrentPage(1);
+      return;
+    }
+
+    const { project, app, scan } = nextScope;
+    if (project === 'all' || project === 'All Projects') {
       params.delete('project');
       params.delete('scan');
       params.delete('app');
       setProjectFilter('All Projects');
       setScanFilter('all');
       setAppFilter('all');
-    } else if (val.startsWith('project:')) {
-      const p = val.replace('project:', '');
-      params.set('project', p);
-      params.delete('scan');
-      params.delete('app');
-      setProjectFilter(p);
-      setScanFilter('all');
-      setAppFilter('all');
-    } else if (val.startsWith('scan:')) {
-      const parts = val.split(':');
-      const sid = parts[1];
-      const p = parts[2] || '';
-      const a = parts[3] || '';
-      if (p) params.set('project', p);
-      if (a) params.set('app', a);
-      if (sid && sid !== 'undefined' && sid !== a) {
-        params.set('scan', sid);
-      } else {
-        params.delete('scan');
-      }
-      setProjectFilter(p || 'All Projects');
-      setAppFilter(a || 'all');
-      setScanFilter(sid || 'all');
     } else {
-      params.set('project', val);
-      params.delete('scan');
-      params.delete('app');
-      setProjectFilter(val);
-      setScanFilter('all');
-      setAppFilter('all');
+      params.set('project', project);
+      setProjectFilter(project);
+
+      if (app === 'all') {
+        params.delete('app');
+        setAppFilter('all');
+      } else {
+        params.set('app', app);
+        setAppFilter(app);
+      }
+
+      if (scan === 'all') {
+        params.delete('scan');
+        setScanFilter('all');
+      } else {
+        params.set('scan', scan);
+        setScanFilter(scan);
+      }
     }
     setSearchParams(params, { replace: true });
     setCurrentPage(1);
   };
 
   // Filtering
-  const filteredComponents = mockComponents.filter((comp) => {
+  const filteredComponents = useMemo(() => mockComponents.filter((comp) => {
     const q = searchQuery.toLowerCase();
     const matchSearch =
       !q ||
@@ -522,7 +568,7 @@ export const SoftwareInventory: React.FC = () => {
       (sourceFilter === 'Transitive' && !comp.directDependency);
 
     return matchProject && matchSearch && matchType && matchLicense && matchRisk && matchSource;
-  });
+  }), [mockComponents, searchQuery, projectFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter]);
 
   const writeFiltersToUrl = (next: {
     q?: string;
@@ -566,7 +612,14 @@ export const SoftwareInventory: React.FC = () => {
   };
 
   const kpiComponents = filteredComponents;
-  const uniqueProjects = useMemo(() => new Set(kpiComponents.map((c) => c.projectName)), [kpiComponents]);
+  const uniqueMicroservices = useMemo(
+    () => new Set(
+      kpiComponents
+        .map((c) => `${(c.projectName || '').toLowerCase().trim()}::${(c.projectApplication || c.projectName || '').toLowerCase().trim()}`)
+        .filter((k) => k !== '::'),
+    ),
+    [kpiComponents],
+  );
   const vulnerablePackages = useMemo(() => kpiComponents.filter((c) => c.vulnerabilities > 0).length, [kpiComponents]);
   const auditGaps = useMemo(
     () => kpiComponents.filter((c) => c.riskLevel === 'Critical' || c.riskLevel === 'High').length,
@@ -584,7 +637,10 @@ export const SoftwareInventory: React.FC = () => {
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
   const startIndex = (safeCurrentPage - 1) * pageSize;
   const endIndex = Math.min(startIndex + pageSize, totalItems);
-  const paginatedComponents = filteredComponents.slice(startIndex, endIndex);
+  const paginatedComponents = useMemo(
+    () => filteredComponents.slice(startIndex, endIndex),
+    [filteredComponents, startIndex, endIndex],
+  );
 
   // Fetch occurrence statistics for paginated components
   useEffect(() => {
@@ -950,12 +1006,12 @@ export const SoftwareInventory: React.FC = () => {
           <div className="mt-3 flex items-end justify-between">
             <div>
               <h2 className="text-2xl font-black text-gray-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors leading-none">
-                {appFilter !== 'all' || scanFilter !== 'all' ? 1 : (projectFilter !== 'All Projects' ? new Set(kpiComponents.map(c => c.projectApplication || c.projectName)).size : uniqueProjects.size)}
+                {appFilter !== 'all' || scanFilter !== 'all' ? 1 : uniqueMicroservices.size}
               </h2>
               <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1 flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span>
-                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueProjects.size} active services`)}>
-                  {appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueProjects.size} active services`)}
+                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}>
+                  {appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}
                 </span>
               </p>
             </div>
@@ -1128,36 +1184,17 @@ export const SoftwareInventory: React.FC = () => {
             </div>
 
             {/* Project & Scan Scope Filter Selector */}
-            <div className="flex items-center gap-1.5 bg-gray-50/70 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg px-2.5 py-1.5 shadow-2xs shrink-0">
-              <Folder className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-              <select
-                value={currentScopeValue}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                className="text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 max-w-[190px] truncate"
-                title="Filter components by project or scan"
-              >
-                <option value="All Projects">All Projects & Scans</option>
-                {scopeOptions.projects.length > 0 && (
-                  <optgroup label="Projects (All Microservices Combined)">
-                    {scopeOptions.projects.map((p) => (
-                      <option key={`tb-proj-${p.name}`} value={`project:${p.name}`}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {scopeOptions.scans.length > 0 && (
-                  <optgroup label="Single Scans / Microservices">
-                    {scopeOptions.scans.map((s) => (
-                      <option key={`tb-scan-${s.id}`} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-
+            <ScopeSelector
+              value={{
+                project: projectFilter === 'All Projects' ? 'all' : projectFilter,
+                app: appFilter,
+                scan: scanFilter,
+              }}
+              onChange={handleScopeChange}
+              projects={projects}
+              vulnerabilities={vulnerabilities}
+              scansHistory={scansHistory}
+            />
             {/* Filter Toggle Button */}
             <button
               type="button"
@@ -1174,6 +1211,18 @@ export const SoftwareInventory: React.FC = () => {
                 <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
               )}
             </button>
+
+            {/* Show decommissioned toggle */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
+
           </div>
 
           {/* Right: Action Buttons Group (Add Inventory, Upload SBOM, Export CSV) */}
@@ -1190,14 +1239,14 @@ export const SoftwareInventory: React.FC = () => {
             </button>
 
             {/* Upload File Button - Opens Excel/CSV Upload Modal */}
-            <button
+            {/* <button
               onClick={() => setUploadInventoryModalOpen(true)}
               className="px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap transition-all"
               title="Upload Inventory Excel or CSV File"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>Upload File</span>
-            </button>
+            </button> */}
 
             {/* Export CSV Button */}
             <button
@@ -1237,33 +1286,6 @@ export const SoftwareInventory: React.FC = () => {
               <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mr-1">
                 Filter by:
               </span>
-
-              <select
-                value={currentScopeValue}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                className="text-xs px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs hover:border-blue-300 transition-colors max-w-[210px] truncate"
-                title="Filter by project or scan"
-              >
-                <option value="All Projects">All Projects & Scans</option>
-                {scopeOptions.projects.length > 0 && (
-                  <optgroup label="Projects (All Microservices Combined)">
-                    {scopeOptions.projects.map((p) => (
-                      <option key={`fp-proj-${p.name}`} value={`project:${p.name}`}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {scopeOptions.scans.length > 0 && (
-                  <optgroup label="Single Scans / Microservices">
-                    {scopeOptions.scans.map((s) => (
-                      <option key={`fp-scan-${s.id}`} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
 
               <select
                 value={typeFilter}

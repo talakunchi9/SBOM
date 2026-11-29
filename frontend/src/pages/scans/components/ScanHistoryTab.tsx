@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ExternalLink, Search } from 'lucide-react';
 import type { ScanJob } from '../../../types';
 import { formatScanTimestamp12h } from '../scanProgress';
 import { ScanActionMenu } from '../ScanActionMenu';
+import { useAppState } from '../../../context/AppStateContext';
 
 interface ScanHistoryTabProps {
   historySearch: string;
@@ -31,6 +32,19 @@ export const ScanHistoryTab: React.FC<ScanHistoryTabProps> = ({
   onToggleLifecycle,
 }) => {
   const navigate = useNavigate();
+  const { projects } = useAppState();
+
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of projects || []) {
+      const pStatus = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (pStatus === 'decommissioned' || pStatus === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    }
+    return set;
+  }, [projects]);
 
   return (
     <div className="space-y-6">
@@ -81,7 +95,19 @@ export const ScanHistoryTab: React.FC<ScanHistoryTabProps> = ({
                 <tr key={job.id} className="hover:bg-gray-50/70 dark:hover:bg-gray-800/40">
                   {/* UUID intentionally hidden from UI */}
                   <td className="py-3">
-                    <span className="font-bold text-gray-900 dark:text-white block">{job.targetProject}</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-gray-900 dark:text-white">{job.targetProject}</span>
+                      {(() => {
+                        const sStatus = (job.lifecycleStatus || (job as any).lifecycle_status || '').toLowerCase().trim();
+                        const pKey = (job.targetProject || '').toLowerCase().trim();
+                        const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
+                        return isDecom ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                            Decommissioned
+                          </span>
+                        ) : null;
+                      })()}
+                    </div>
                     <span className="text-[10px] text-gray-400 font-mono">{job.releaseTag || 'v1.0.0'}</span>
                   </td>
                   <td className="py-3 text-gray-600 dark:text-gray-400 max-w-[180px] truncate" title={job.source}>

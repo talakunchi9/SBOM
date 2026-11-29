@@ -4,9 +4,31 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from app.api.common import envelope, error_response, org_from_request, rid_from_request, snap_for_scan
+from app.api.common import envelope, error_response, org_from_request, owned_scan, rid_from_request, snap_for_scan
 
 router = APIRouter(tags=["vulnerabilities"])
+
+
+@router.get("/api/v1/vulnerabilities")
+def list_vulnerabilities(request: Request, scope: str = "latest", scan_id: str = ""):
+    org = org_from_request(request)
+    rid = rid_from_request(request)
+    scans = request.app.state.scans
+    boms = request.app.state.boms
+    vuln_service = request.app.state.vuln_service
+    norm_scope = (scope or "latest").strip().lower()
+    if norm_scope not in {"latest", "all"}:
+        return error_response("INVALID_INPUT", "scope must be 'latest' or 'all'", rid, 400)
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    data = vuln_service.list_scoped_vulnerabilities(
+        scans,
+        boms,
+        org,
+        scope=norm_scope,
+        scan_id=(scan_id or "").strip(),
+        include_decommissioned=inc_decom,
+    )
+    return envelope(data, rid)
 
 
 @router.get("/api/v1/scans/{scan_id}/vulnerabilities")
@@ -16,6 +38,12 @@ def scan_vulns(scan_id: str, request: Request):
     scans = request.app.state.scans
     boms = request.app.state.boms
     vuln_service = request.app.state.vuln_service
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    scan = owned_scan(scans, scan_id, org)
+    if scan is None:
+        return error_response("SCAN_NOT_FOUND", "not found", rid, 404)
+    if not inc_decom and (scan.get("lifecycle_status") or "").lower() == "decommissioned":
+        return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 404)
     snap, err = snap_for_scan(scans, boms, scan_id, org, rid)
     if err:
         return err
@@ -26,7 +54,8 @@ def scan_vulns(scan_id: str, request: Request):
 @router.get("/api/v1/vulnerabilities/triage")
 def list_vuln_triage(request: Request):
     triage_repo = request.app.state.triage_repo
-    data = triage_repo.list_triage(org_from_request(request))
+    inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    data = triage_repo.list_triage(org_from_request(request), include_decommissioned=inc_decom)
     return envelope(data, rid_from_request(request))
 
 

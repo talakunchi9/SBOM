@@ -126,8 +126,9 @@ export function healthReady(): Promise<{ status: string }> {
   return request('/health/ready');
 }
 
-export async function listScans(): Promise<ApiScan[]> {
-  return (await request<ApiScan[] | null>('/api/v1/scans')) || [];
+export async function listScans(params?: { include_decommissioned?: boolean }): Promise<ApiScan[]> {
+  const query = params?.include_decommissioned ? '?include_decommissioned=true' : '';
+  return (await request<ApiScan[] | null>(`/api/v1/scans${query}`)) || [];
 }
 
 export function scanStatus(id: string): Promise<ApiScanStatus> {
@@ -146,12 +147,14 @@ export async function scanEvents(id: string): Promise<ApiEvent[]> {
   return (await request<ApiEvent[] | null>(`/api/v1/scans/${id}/events`)) || [];
 }
 
-export async function scanComponents(id: string): Promise<ApiComponent[]> {
-  return (await request<ApiComponent[] | null>(`/api/v1/scans/${id}/components`)) || [];
+export async function scanComponents(id: string, params?: { include_decommissioned?: boolean }): Promise<ApiComponent[]> {
+  const query = params?.include_decommissioned ? '?include_decommissioned=true' : '';
+  return (await request<ApiComponent[] | null>(`/api/v1/scans/${id}/components${query}`)) || [];
 }
 
-export function scanVulnerabilities(id: string): Promise<ApiVulnMatch[] | null> {
-  return request(`/api/v1/scans/${id}/vulnerabilities`);
+export function scanVulnerabilities(id: string, params?: { include_decommissioned?: boolean }): Promise<ApiVulnMatch[] | null> {
+  const query = params?.include_decommissioned ? '?include_decommissioned=true' : '';
+  return request(`/api/v1/scans/${id}/vulnerabilities${query}`);
 }
 
 export function checkScanDuplicate(input: {
