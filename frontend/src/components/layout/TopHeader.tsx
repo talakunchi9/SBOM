@@ -37,6 +37,7 @@ export const TopHeader: React.FC<TopHeaderProps> = () => {
     if (location.pathname.startsWith('/security-scans')) {
       if (location.pathname === '/security-scans/live') return 'Live Jobs';
       if (location.pathname === '/security-scans/schedules') return 'Scheduled Scans';
+      if (location.pathname === '/security-scans/audit') return 'Audit Logs';
       if (location.pathname === '/security-scans/history') return 'Scan History';
       if (location.pathname === '/security-scans/new') return 'Launch Security Scan';
       return 'Security Scans';
@@ -119,6 +120,9 @@ export const TopHeader: React.FC<TopHeaderProps> = () => {
 
         {/* Subtle Vertical Divider */}
         <div className="h-5 w-px bg-gray-200 dark:bg-gray-700 mx-0.5 shrink-0" />
+
+
+
 
         {/* Theme Toggle Button - Clearly Visible */}
         <button

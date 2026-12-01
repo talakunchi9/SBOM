@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
 from app.api.common import envelope, error_response, owned_scan, org_from_request, rid_from_request, snap_for_scan
+from app.audit.service import get_current_actor, record_audit
 from app.export.formats import export_snapshot
 from app.repositories.store import iso, utcnow
 from app.services.scan_service import export_filename
@@ -147,6 +148,20 @@ def export_bom(bom_id: str, request: Request, format: str = "cyclonedx-json"):
     app_label = snap.get("project_id") or snap.get("application_id") or "application"
     filename = export_filename(app_label, format)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    record_audit(
+        request.app.state.db,
+        org_id=org_from_request(request),
+        event_type="SBOM_EXPORTED",
+        entity_type="SBOM",
+        entity_id=bom_id,
+        application_name=str(snap.get("project_id") or ""),
+        module_name=str(snap.get("application_id") or ""),
+        scan_id=str(snap.get("scan_id") or ""),
+        actor=get_current_actor(request=request),
+        summary=f"Exported SBOM in {format} format ({filename})",
+        source="Manual",
+        metadata={"format": format, "filename": filename},
+    )
     return Response(payload, media_type=content_type, headers=headers)
 
 

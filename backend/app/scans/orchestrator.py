@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import uuid
 from datetime import timedelta
 from typing import Any
 
 from app.scanner import pipeline as scanner
+from app.audit.service import record_audit
 from app.core.config import Config
+from app.core.db import finish
 from app.credentials.service import Audit, Credentials
 from app.core.metrics import METRICS
 from app.repositories.store import BomRepo, JobQueue, ScanRepo, iso, utcnow
@@ -290,9 +293,12 @@ class Orchestrator:
         new_only = max(0, added - skipped)
         auto_closed = 0
         try:
+            self._record_detected_vulnerabilities(scan, snap)
             auto_closed = self._auto_close_remediated_vulnerabilities(scan, snap)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger("bom.orchestrator").warning(
+                "Post-scan vulnerability audit/auto-close failed for scan %s: %s", scan.get("id"), exc
+            )
         close_msg = f", {auto_closed} vulnerabilities auto-closed" if auto_closed > 0 else ""
         if skipped:
             self._stage(
@@ -306,9 +312,71 @@ class Orchestrator:
             "SCAN_COMPLETED",
             organization_id=scan["organization_id"],
             scan_id=scan["id"],
-            metadata={"components": added, "existing_versions": skipped},
+            metadata={
+                "project_id": scan.get("project_id") or "",
+                "module_name": scan.get("application_name") or scan.get("application_id") or "",
+                "components": added,
+                "existing_versions": skipped,
+                "auto_closed": auto_closed,
+                "summary": f"Scan completed for {scan.get('project_id') or ''} / {scan.get('application_name') or scan.get('application_id') or ''} ({added} components, {auto_closed} auto-closed)",
+            },
         )
         METRICS.add("components_discovered", len(snap.get("components") or []))
+
+    def _record_detected_vulnerabilities(self, scan: dict[str, Any], snap: dict[str, Any]) -> None:
+        raw_meta = snap.get("raw_metadata") or {}
+        if not raw_meta.get("vuln_lookup_completed"):
+            return
+        db = self.boms.db
+        org_id = scan.get("organization_id") or "default"
+        project_name = scan.get("project_id") or ""
+        app_name = scan.get("application_name") or scan.get("application_id") or ""
+        scan_id = scan.get("id") or ""
+        ver = scan.get("application_version") or ""
+        comp_by_id = {str(c.get("id") or ""): c for c in (snap.get("components") or [])}
+
+        seen_cves: set[str] = set()
+        for m in raw_meta.get("vulnerability_matches") or []:
+            if not isinstance(m, dict):
+                continue
+            cve = str(m.get("vulnerability_id") or "").strip().upper()
+            if not cve or cve in seen_cves:
+                continue
+            seen_cves.add(cve)
+            # Avoid duplicate VULN_DETECTED for the same scan_id + cve
+            existing_det = db.execute(
+                """SELECT 1 FROM audit_logs
+                   WHERE organization_id = ? AND event_type = 'VULN_DETECTED'
+                     AND entity_type = 'CVE' AND UPPER(entity_id) = ? AND scan_id = ?
+                   LIMIT 1""",
+                (org_id, cve, scan_id),
+            ).fetchone()
+            if existing_det:
+                continue
+            comp = comp_by_id.get(str(m.get("component_id") or ""), {})
+            comp_label = f"{comp.get('name') or ''}@{comp.get('version') or ''}".strip("@")
+            record_audit(
+                db,
+                org_id=org_id,
+                event_type="VULN_DETECTED",
+                entity_type="CVE",
+                entity_id=cve,
+                application_name=project_name,
+                module_name=app_name,
+                scan_id=scan_id,
+                actor="SYSTEM",
+                previous_status="",
+                new_status="Open",
+                summary=f"{cve} detected in {comp_label or project_name}",
+                reason=f"Detected during scan {ver or scan_id[:8]}",
+                source="Scan",
+                metadata={
+                    "package": comp.get("name") or "",
+                    "version": comp.get("version") or "",
+                    "severity": m.get("severity") or "MEDIUM",
+                    "scan_version": ver,
+                },
+            )
 
 
     def _auto_close_remediated_vulnerabilities(self, scan: dict[str, Any], snap: dict[str, Any]) -> int:
@@ -367,6 +435,7 @@ class Orchestrator:
 
         prior_sbom_id = prior_row["sbom_id"]
         prior_project_name = prior_row["prior_project_name"] or project_name
+        prior_app_name = prior_row["prior_app_name"] or app_name
 
         curr_findings = db.execute(
             """SELECT DISTINCT UPPER(v.vulnerability_key) AS vuln_key
@@ -386,52 +455,93 @@ class Orchestrator:
                LEFT JOIN vulnerability_triage t
                  ON UPPER(t.vulnerability_key) = UPPER(v.vulnerability_key)
                 AND t.organization_id = ?
-                AND (t.project_name = ? OR t.project_name = ? OR t.project_name = '')
+                AND (LOWER(t.project_name) = LOWER(?) OR LOWER(t.project_name) = LOWER(?) OR t.project_name = '')
+                AND (LOWER(t.application_name) = LOWER(?) OR LOWER(t.application_name) = LOWER(?) OR t.application_name = '')
                WHERE f.sbom_id = ?
-                 AND COALESCE(t.status, f.status, 'Open') IN ('Open', 'In Progress')""",
-            (org_id, project_name, prior_project_name, prior_sbom_id),
+                 AND LOWER(COALESCE(t.status, f.status, 'Open')) = 'open'""",
+            (org_id, project_name, prior_project_name, app_name, prior_app_name, prior_sbom_id),
         ).fetchall()
 
         closed_count = 0
-        for row in prev_findings:
-            vuln_key = row["vuln_key"]
-            if vuln_key in curr_keys:
-                continue
+        seen_closed_cves: set[str] = set()
+        try:
+            with db.lock:
+                for row in prev_findings:
+                    vuln_key = row["vuln_key"]
+                    if vuln_key in curr_keys or vuln_key in seen_closed_cves:
+                        continue
+                    seen_closed_cves.add(vuln_key)
 
-            closed_count += 1
-            justification = f"Auto-closed: remediated in scan {scan['id']} ({row['comp_name']} resolved)"
-            triage_id = str(uuid.uuid4())
+                    closed_count += 1
+                    justification = f"Auto-closed: remediated in scan {scan['id']} ({row['comp_name']} resolved)"
+                    triage_id = str(uuid.uuid4())
 
-            db.execute(
-                """INSERT INTO vulnerability_triage (
-                     id, organization_id, vulnerability_key, project_name, application_name, module_name,
-                     status, vex_status, justification, owner, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, 'Resolved', 'fixed', ?, 'SYSTEM_AUTO_CLOSURE', CURRENT_TIMESTAMP)
-                   ON CONFLICT (organization_id, vulnerability_key, project_name, application_name)
-                   DO UPDATE SET
-                     status = 'Resolved',
-                     vex_status = 'fixed',
-                     justification = EXCLUDED.justification,
-                     owner = 'SYSTEM_AUTO_CLOSURE',
-                     updated_at = CURRENT_TIMESTAMP
-                   WHERE vulnerability_triage.status IN ('Open', 'In Progress')""",
-                (triage_id, org_id, vuln_key, project_name, app_name, app_name, justification),
-            )
+                    db.execute(
+                        """INSERT INTO vulnerability_triage (
+                             id, organization_id, vulnerability_key, project_name, application_name, module_name,
+                             status, vex_status, justification, owner, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, 'Fixed', 'fixed', ?, 'SYSTEM', CURRENT_TIMESTAMP)
+                           ON CONFLICT (organization_id, vulnerability_key, project_name, application_name)
+                           DO UPDATE SET
+                             status = 'Fixed',
+                             vex_status = 'fixed',
+                             justification = EXCLUDED.justification,
+                             owner = 'SYSTEM',
+                             updated_at = CURRENT_TIMESTAMP
+                           WHERE LOWER(vulnerability_triage.status) = 'open'""",
+                        (triage_id, org_id, vuln_key, project_name, app_name, app_name, justification),
+                    )
 
-            db.execute(
-                """UPDATE findings SET status = 'Resolved', vex_status = 'fixed', updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ?""",
-                (row["finding_id"],),
-            )
+                    # Update ALL prior open findings for this CVE in the same project+module (not only prior_sbom_id)
+                    db.execute(
+                        f"""UPDATE findings SET status = 'Fixed', vex_status = 'fixed', updated_at = CURRENT_TIMESTAMP
+                           WHERE vulnerability_id IN (SELECT id FROM vulnerabilities WHERE UPPER(vulnerability_key) = ?)
+                             AND LOWER(COALESCE(status, 'Open')) = 'open'
+                             AND sbom_id IN (
+                               SELECT s.id FROM sboms s
+                               WHERE s.organization_id = ? AND {proj_clause} AND {app_clause}
+                             )""",
+                        (vuln_key, org_id, *proj_params, *app_params),
+                    )
 
-            db.execute(
-                """INSERT INTO inventory_change_log (
-                     id, organization_id, application_id, module_id, component_name, component_version,
-                     action, reason, changed_by, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, 'AUTO_SCAN_CLOSE', ?, 'SYSTEM_AUTO_CLOSURE', CURRENT_TIMESTAMP)""",
-                (str(uuid.uuid4()), org_id, project_name, app_name, row["comp_name"], row["comp_version"], justification),
-            )
+                    db.execute(
+                        """INSERT INTO inventory_change_log (
+                             id, organization_id, application_id, module_id, component_name, component_version,
+                             action, reason, changed_by, created_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, 'AUTO_SCAN_CLOSE', ?, 'SYSTEM', CURRENT_TIMESTAMP)""",
+                        (str(uuid.uuid4()), org_id, project_name, app_name, row["comp_name"], row["comp_version"], justification),
+                    )
 
+                    record_audit(
+                        db,
+                        org_id=org_id,
+                        event_type="VULN_AUTO_CLOSED",
+                        entity_type="CVE",
+                        entity_id=vuln_key,
+                        application_name=project_name,
+                        module_name=app_name,
+                        scan_id=scan["id"],
+                        actor="SYSTEM",
+                        previous_status="Open",
+                        new_status="Fixed",
+                        summary=f"{vuln_key} automatically marked Fixed after rescan",
+                        reason=justification,
+                        source="Rescan",
+                        metadata={
+                            "component": row["comp_name"],
+                            "version": row["comp_version"],
+                            "prior_scan_id": prior_row["scan_id"],
+                        },
+                        commit=False,
+                    )
+
+                finish(db)
+        except Exception:
+            try:
+                db.raw.rollback()
+            except Exception:
+                pass
+            raise
         return closed_count
 
     def _ensure_active(self, scan_id: str) -> None:

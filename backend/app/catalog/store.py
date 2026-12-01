@@ -381,6 +381,7 @@ class CatalogRepo:
         project_name: str = "",
         application_name: str = "",
         persist_missing: bool = False,
+        module_type: str = "Microservice",
     ) -> BoundTarget:
         """Resolve a Project + Application/Service pair using IDs first, then names."""
         project_id = (project_id or "").strip()
@@ -422,7 +423,9 @@ class CatalogRepo:
             if project is None and project_name:
                 project = self.ensure_project(organization_id, project_name)
             if application is None and project is not None and application_name:
-                application = self.ensure_application(organization_id, project["id"], application_name)
+                application = self.ensure_application(
+                    organization_id, project["id"], application_name, module_type=module_type
+                )
 
         if project is None:
             raise CatalogError("INVALID_INPUT", "project is required", 400)

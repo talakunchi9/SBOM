@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Filter, FolderGit2, Play, RotateCcw, Search, User } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Activity, ClipboardList, Filter, FolderGit2, Play, RotateCcw, Search, User } from 'lucide-react';
 import type { ScanJob } from '../../../types';
 import { displayStatus, formatScanTimestamp12h } from '../scanProgress';
 import { ScanActionMenu } from '../ScanActionMenu';
@@ -55,6 +56,8 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
   onRescan,
   onToggleLifecycle,
 }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
   const { showDecommissioned, setShowDecommissioned, projects } = useAppState();
 
   const decommAppNames = useMemo(() => {
@@ -104,8 +107,18 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
             </button>
           </div>
 
-          {/* Right: Toggle & Launch Scan */}
+
+          {/* Right: Live Scan, Toggle & Launch Scan */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => navigate('/security-scans/live')}
+              className="px-3 py-2 text-xs font-semibold rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap"
+              title="View Live Scan Monitor"
+            >
+              <Activity className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span>Live Scan</span>
+            </button>
             <label className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 select-none shadow-2xs">
               <input
                 type="checkbox"
@@ -115,6 +128,19 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
               />
               <span>Show decommissioned</span>
             </label>
+            {/* <button
+              type="button"
+              onClick={() => navigate('/security-scans/audit')}
+              className={`h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs shrink-0 ${
+                location.pathname === '/security-scans/audit'
+                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-blue-600 dark:text-blue-400'
+                  : 'border-gray-200 dark:border-gray-700/80 bg-gray-50/90 dark:bg-gray-800/80 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600'
+              }`}
+              title="Audit Logs"
+            >
+              <ClipboardList className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Audit Logs</span>
+            </button> */}
             <button
               onClick={onLaunchScan}
               className="px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg flex items-center gap-1.5 shadow-sm shadow-blue-500/20 cursor-pointer transition-all whitespace-nowrap"
@@ -258,11 +284,10 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                         const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
                         const isActive = !isDecom;
                         return (
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                            isActive
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
-                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60'
-                          }`}>
+                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${isActive
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60'
+                            }`}>
                             <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                             {isActive ? 'Active' : 'Decommissioned'}
                           </span>

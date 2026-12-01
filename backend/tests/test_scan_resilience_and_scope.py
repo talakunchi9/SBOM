@@ -302,7 +302,7 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
     assert closed == 1
 
     finding = db.execute("SELECT status, vex_status FROM findings WHERE sbom_id = ?", (snap1_id,)).fetchone()
-    assert finding["status"] == "Resolved"
+    assert finding["status"] == "Fixed"
     assert finding["vex_status"] == "fixed"
 
 

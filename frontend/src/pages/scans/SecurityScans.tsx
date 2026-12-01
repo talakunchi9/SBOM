@@ -68,6 +68,7 @@ import { TablePagination } from '../../components/common/TablePagination';
 import { ScansTableTab } from './components/ScansTableTab';
 import { LiveScanMonitorTab } from './components/LiveScanMonitorTab';
 import { ScanHistoryTab } from './components/ScanHistoryTab';
+import { AuditLogsTab } from './components/AuditLogsTab';
 import { ScanSchedulesTab, CreateScheduleModal, type ScanScheduleItem } from './components/ScanSchedulesTab';
 
 export const SecurityScans: React.FC = () => {
@@ -99,8 +100,8 @@ export const SecurityScans: React.FC = () => {
     return set;
   }, [projects]);
 
-  // Active sub-page tab: 'table' | 'new' | 'live' | 'history' | 'schedules'
-  const validTabs = ['table', 'new', 'live', 'history', 'schedules'] as const;
+  // Active sub-page tab: 'table' | 'new' | 'live' | 'history' | 'audit' | 'schedules'
+  const validTabs = ['table', 'new', 'live', 'history', 'audit', 'schedules'] as const;
   type TabType = (typeof validTabs)[number];
   const activeTab: TabType = validTabs.includes(tab as TabType) ? (tab as TabType) : 'table';
 
@@ -1112,6 +1113,29 @@ export const SecurityScans: React.FC = () => {
 
   return (
     <div className="space-y-6 w-full mx-auto pb-16 animate-fadeIn">
+      {/* Sub-navigation Tabs */}
+      {/* <div className="flex items-center gap-1 border-b border-gray-200 dark:border-gray-800 overflow-x-auto">
+        {(
+          [
+            { id: 'table', label: 'Security Scans' },
+            { id: 'new', label: 'Launch Scan' },
+            { id: 'live', label: 'Live Monitor' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${activeTab === t.id
+                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+              }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div> */}
+
       {/* ========================================================================= */}
       {/* 0. COMPONENTS TABLE SUB-PAGE (DEFAULT VIEW FOR SECURITY SCANS)            */}
       {/* ========================================================================= */}
@@ -1192,6 +1216,7 @@ export const SecurityScans: React.FC = () => {
                   <ProjectApplicationSelect
                     variant="scan"
                     required={sourceType !== 'bulk'}
+                    allowCreate={true}
                     projectLabel="APPLICATION NAME"
                     applicationLabel="MODULE / SERVICE"
                     projectHint="Registered software application (e.g. PayFlow, Customer Portal)."
@@ -2290,6 +2315,11 @@ export const SecurityScans: React.FC = () => {
           onToggleLifecycle={(scan, newStatus) => updateApplicationLifecycle(scan.targetProject, newStatus)}
         />
       )}
+
+      {/* ========================================================================= */}
+      {/* 3b. AUDIT LOGS SUB-PAGE                                                   */}
+      {/* ========================================================================= */}
+      {activeTab === 'audit' && <AuditLogsTab />}
 
       {/* ========================================================================= */}
       {/* 4. SCHEDULED SCANS SUB-PAGE (Workspace UI Spec Section 13)                */}

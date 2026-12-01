@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from app.api.common import envelope, error_response, org_from_request, owned_scan, rid_from_request, snap_for_scan
+from app.audit.service import get_current_actor, list_cve_history
 
 router = APIRouter(tags=["vulnerabilities"])
 
@@ -88,8 +89,23 @@ async def update_vuln_status(cve_id: str, request: Request):
         ticket_id=ticket_id,
         owner=owner,
         justification=justification,
+        actor=get_current_actor(request=request),
     )
     if err:
         err_code, err_msg, status_code = err
         return error_response(err_code, err_msg, rid, status_code)
     return envelope(result, rid)
+
+
+@router.get("/api/v1/vulnerabilities/{cve_id}/history")
+def get_vulnerability_history(
+    cve_id: str,
+    request: Request,
+    project: str = "",
+    application: str = "",
+):
+    org = org_from_request(request)
+    rid = rid_from_request(request)
+    db = request.app.state.db
+    items = list_cve_history(db, org, cve_id, project=project, application=application)
+    return envelope({"cve": cve_id.strip().upper(), "items": items, "total": len(items)}, rid)

@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from app.api.common import catalog_error_response, envelope, error_response, org_from_request, rid_from_request
+from app.audit.service import get_current_actor, record_audit
 from app.catalog import CatalogError
 
 router = APIRouter(tags=["inventory"])
@@ -46,6 +47,7 @@ async def create_inventory(request: Request):
     try:
         normalized = [scan_service.bind_inventory_item(org, item) for item in items]
         saved = boms.add_inventory_components(org, normalized)
+        actor = get_current_actor(request=request)
         for item in (saved or []):
             triage_repo.record_audit_log(
                 org=org,
@@ -56,7 +58,22 @@ async def create_inventory(request: Request):
                 action="ADD",
                 new_value=item,
                 reason=reason,
-                changed_by="admin",
+                changed_by=actor,
+            )
+            record_audit(
+                request.app.state.db,
+                org_id=org,
+                event_type="INVENTORY_ADDED",
+                entity_type="Component",
+                entity_id=f"{item.get('name') or ''}@{item.get('version') or ''}",
+                application_id=str(item.get("application_id") or ""),
+                module_id=str(item.get("module_id") or ""),
+                application_name=str(item.get("project") or ""),
+                module_name=str(item.get("project_application") or ""),
+                actor=actor,
+                summary=f"Added component {item.get('name') or ''}@{item.get('version') or ''}",
+                reason=reason,
+                source="Manual",
             )
     except CatalogError as exc:
         return catalog_error_response(exc, rid)
@@ -76,6 +93,7 @@ def delete_inventory(component_id: str, request: Request, reason: str = ""):
         return error_response("NOT_FOUND", "Component not found", rid, 404)
 
     audit_reason = (reason or request.headers.get("x-reason") or "Manual removal").strip()
+    actor = get_current_actor(request=request)
     triage_repo.record_audit_log(
         org=org,
         application_id=deleted_row.get("application_id") or "",
@@ -85,7 +103,20 @@ def delete_inventory(component_id: str, request: Request, reason: str = ""):
         action="REMOVE",
         old_value=deleted_row,
         reason=audit_reason,
-        changed_by="admin",
+        changed_by=actor,
+    )
+    record_audit(
+        request.app.state.db,
+        org_id=org,
+        event_type="INVENTORY_DELETED",
+        entity_type="Component",
+        entity_id=f"{deleted_row.get('name') or ''}@{deleted_row.get('version') or ''}",
+        application_id=str(deleted_row.get("application_id") or ""),
+        module_id=str(deleted_row.get("module_id") or ""),
+        actor=actor,
+        summary=f"Removed component {deleted_row.get('name') or ''}@{deleted_row.get('version') or ''}",
+        reason=audit_reason,
+        source="Manual",
     )
 
     return envelope({"deleted": True, "id": component_id, "reason": audit_reason}, rid)

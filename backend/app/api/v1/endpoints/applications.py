@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from app.api.common import envelope, error_response, org_from_request, rid_from_request
+from app.audit.service import get_current_actor, record_audit
 from app.core.db import finish
 from app.projects.dashboard import list_projects
 from app.repositories.store import utcnow
@@ -60,4 +61,17 @@ async def update_app_lifecycle_status(target_name_or_id: str, request: Request):
             (norm_status, now, org, target_name_or_id, target_name_or_id),
         )
         finish(db)
+    record_audit(
+        db,
+        org_id=org,
+        event_type="APP_DECOMMISSIONED" if norm_status == "Decommissioned" else "APP_REACTIVATED",
+        entity_type="Application",
+        entity_id=target_name_or_id,
+        application_id=target_name_or_id,
+        application_name=target_name_or_id,
+        actor=get_current_actor(request=request),
+        new_status=norm_status,
+        summary=f"Application '{target_name_or_id}' marked as {norm_status}",
+        source="Manual",
+    )
     return envelope({"target": target_name_or_id, "lifecycle_status": norm_status}, rid)

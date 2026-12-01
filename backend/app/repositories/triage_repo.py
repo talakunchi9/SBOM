@@ -12,20 +12,40 @@ from app.repositories.store import iso, utcnow
 
 log = logging.getLogger("bom")
 
+_STATUS_NORM = {
+    "open": "Open",
+    "fixed": "Fixed",
+    "closed": "Fixed",
+    "close": "Fixed",
+    "resolved": "Fixed",
+    "accepted": "Accepted",
+    "risk accepted": "Accepted",
+}
+
+
+def normalize_vuln_status(status: str | None) -> str:
+    raw = (status or "").strip().lower()
+    return _STATUS_NORM.get(raw, "Open")
+
 
 class TriageRepo:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def get_existing_triage(self, org: str, cve: str, project_name: str = "") -> dict | None:
+    def get_existing_triage(
+        self, org: str, cve: str, project_name: str = "", app_name: str = ""
+    ) -> dict | None:
         with self.db.lock:
             row = self.db.execute(
                 """SELECT status, vex_status, ticket_id, owner, justification, updated_at
                    FROM vulnerability_triage
                    WHERE organization_id = ? AND UPPER(vulnerability_key) = UPPER(?)
-                     AND (? = '' OR project_name = ?)
+                     AND (? = '' OR LOWER(project_name) = LOWER(?))
+                     AND (? = '' OR LOWER(application_name) = LOWER(?) OR application_name = '')
+                   ORDER BY CASE WHEN LOWER(application_name) = LOWER(?) THEN 0 ELSE 1 END,
+                            updated_at DESC
                    LIMIT 1""",
-                (org, cve, project_name, project_name),
+                (org, cve, project_name, project_name, app_name, app_name, app_name),
             ).fetchone()
             return dict(row) if row else None
 
@@ -47,7 +67,7 @@ class TriageRepo:
                 "cve": row["vulnerability_key"],
                 "project": row["project_name"],
                 "application": row["application_name"],
-                "status": row["status"],
+                "status": normalize_vuln_status(row["status"]),
                 "vex_status": row["vex_status"],
                 "ticket_id": row["ticket_id"],
                 "owner": row["owner"],
@@ -98,6 +118,7 @@ class TriageRepo:
         status: str,
         vex_status: str = "",
         project_name: str = "",
+        app_name: str = "",
         updated_at: Any = None,
     ) -> None:
         now = updated_at or utcnow()
@@ -113,10 +134,15 @@ class TriageRepo:
             proj_clause = " AND (s.project_id = ? OR LOWER(s.project_id) = LOWER(?) OR CAST(s.catalog_project_id AS text) = ?)"
             params.extend([project_name, project_name, project_name])
 
+        app_clause = ""
+        if app_name:
+            app_clause = " AND (LOWER(s.application_id) = LOWER(?) OR CAST(s.catalog_application_id AS text) = ?)"
+            params.extend([app_name, app_name])
+
         query = f"""UPDATE findings
                     SET status = ? {vex_clause}, updated_at = ?
                     WHERE vulnerability_id IN (SELECT id FROM vulnerabilities WHERE UPPER(vulnerability_key) = ?)
-                      AND sbom_id IN (SELECT s.id FROM sboms s WHERE s.organization_id = ? {proj_clause})"""
+                      AND sbom_id IN (SELECT s.id FROM sboms s WHERE s.organization_id = ? {proj_clause} {app_clause})"""
 
         with self.db.lock:
             self.db.execute(query, tuple(params))
@@ -126,6 +152,7 @@ class TriageRepo:
         org: str,
         sbom_id: str,
         proj_name: str,
+        app_name: str = "",
     ) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
         findings_map: dict[tuple[str, str], dict] = {}
         triage_map: dict[str, dict] = {}
@@ -153,9 +180,13 @@ class TriageRepo:
                               status, vex_status, owner, justification
                        FROM vulnerability_triage
                        WHERE organization_id = ?
-                         AND (project_name = ? OR project_name = '')
-                       ORDER BY CASE WHEN project_name <> '' THEN 0 ELSE 1 END""",
-                    (org, proj_name),
+                         AND (LOWER(project_name) = LOWER(?) OR project_name = '')
+                         AND (? = '' OR LOWER(application_name) = LOWER(?) OR application_name = '')
+                       ORDER BY
+                         CASE WHEN LOWER(project_name) = LOWER(?) AND project_name <> '' THEN 0 ELSE 1 END,
+                         CASE WHEN LOWER(application_name) = LOWER(?) AND application_name <> '' THEN 0 ELSE 1 END,
+                         updated_at DESC""",
+                    (org, proj_name, app_name, app_name, proj_name, app_name),
                 ).fetchall()
                 for r in t_rows:
                     vk = str(r["vuln_key"])

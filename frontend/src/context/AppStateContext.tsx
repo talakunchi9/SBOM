@@ -178,6 +178,7 @@ interface AppStateContextType {
   refreshAppState: (scopes?: ('projects' | 'inventory' | 'scans' | 'triage')[]) => Promise<void>;
   showDecommissioned: boolean;
   setShowDecommissioned: React.Dispatch<React.SetStateAction<boolean>>;
+  triageRecords: api.VulnerabilityTriageRecord[];
 }
 
 const AppStateContext = createContext<AppStateContextType | undefined>(undefined);
@@ -218,6 +219,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [latestScanId, setLatestScanId] = useState<string | null>(null);
   const [showDecommissioned, setShowDecommissioned] = useState<boolean>(false);
+  const [triageRecords, setTriageRecords] = useState<api.VulnerabilityTriageRecord[]>([]);
   const announced = useRef(new Set<string>());
 
   const addToast = (toast: Omit<ToastMessage, 'id'>) => {
@@ -444,7 +446,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       if (fetchTriage) {
         try {
-          const triage = await api.listVulnerabilityTriage();
+          const triage = await api.listVulnerabilityTriage({ include_decommissioned: showDecommissioned });
+          if (seq !== refreshSeqRef.current) return;
+          setTriageRecords(triage || []);
           if (triage?.length) {
             const map = new Map(triage.map((t) => [t.cve.toUpperCase(), t]));
             setVulnerabilities((prev) =>
@@ -1311,7 +1315,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }, null, 2);
       } else if (format === 'csv') {
         mimeType = 'text/csv';
-        const headers = ['NAME', 'VERSION', 'PROJECT', 'COMPLIANCE', 'LICENSE', 'TRUST', 'RISK', 'CVES', 'ECOSYSTEM'];
+        const headers = ['NAME', 'VERSION', 'APPLICATION', 'COMPLIANCE', 'LICENSE', 'TRUST', 'RISK', 'CVES', 'ECOSYSTEM'];
         const rows = exportComponents.map(c => [
           `"${c.name}"`,
           `"${c.version}"`,
@@ -1426,6 +1430,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         refreshAppState,
         showDecommissioned,
         setShowDecommissioned,
+        triageRecords,
       }}
     >
       {children}

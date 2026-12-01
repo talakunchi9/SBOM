@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.endpoints.applications import router as applications_router
+from app.api.v1.endpoints.audit import router as audit_router
 from app.api.v1.endpoints.boms import router as boms_router
 from app.api.v1.endpoints.bulk_scans import router as bulk_scans_router
 from app.api.v1.endpoints.catalog import router as catalog_router
@@ -28,3 +29,4 @@ v1_router.include_router(vulnerabilities_router)
 v1_router.include_router(bulk_scans_router)
 v1_router.include_router(boms_router)
 v1_router.include_router(scans_router)
+v1_router.include_router(audit_router)

@@ -35,7 +35,7 @@ import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector
 export const Vulnerabilities: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { vulnerabilities, projects, components, scansHistory, addToast, updateVulnerabilityStatus, showDecommissioned, setShowDecommissioned } = useAppState();
+  const { vulnerabilities, projects, components, scansHistory, addToast, updateVulnerabilityStatus, showDecommissioned, setShowDecommissioned, triageRecords } = useAppState();
 
   // Project, Scan, and App Filter states - initialize from URL query params
   const [projectFilter, setProjectFilter] = useState<string>(searchParams.get('project') || 'all');
@@ -47,11 +47,18 @@ export const Vulnerabilities: React.FC = () => {
   const [selectedSeverity, setSelectedSeverity] = useState<string>(searchParams.get('severity') || 'All');
 
   // Status & VEX filters (toggleable via Filters button)
-  const [showFiltersPanel, setShowFiltersPanel] = useState<boolean>(false);
-  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const urlStatus = searchParams.get('status') || 'All';
+  const [showFiltersPanel, setShowFiltersPanel] = useState<boolean>(urlStatus !== 'All');
+  const [statusFilter, setStatusFilter] = useState<string>(urlStatus);
   const [vexFilter, setVexFilter] = useState<string>('All');
   const [scanScopedVulns, setScanScopedVulns] = useState<Vulnerability[] | null>(null);
   const [loadingScanScope, setLoadingScanScope] = useState<boolean>(false);
+
+  useEffect(() => {
+    const nextStatus = searchParams.get('status') || 'All';
+    setStatusFilter(nextStatus);
+    if (nextStatus !== 'All') setShowFiltersPanel(true);
+  }, [searchParams]);
 
   // Fetch specific older scan vulnerabilities when user selects a non-default scan/version
   useEffect(() => {
@@ -301,9 +308,74 @@ export const Vulnerabilities: React.FC = () => {
   const mediumCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Medium').length, [projectScopedVulns]);
   const lowCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Low').length, [projectScopedVulns]);
 
+  // Auto-closed / resolved triage records that no longer appear in latest-scan findings
+  const autoClosedFromTriage = useMemo<Vulnerability[]>(() => {
+    if (scanFilter && scanFilter !== 'all') return [];
+    const existingKeys = new Set(
+      projectScopedVulns.map(
+        (v) => `${(v.cve || '').toUpperCase()}|${(v.project || '').toLowerCase().trim()}|${(v.application || '').toLowerCase().trim()}`,
+      ),
+    );
+    const out: Vulnerability[] = [];
+    for (const t of triageRecords || []) {
+      const st = (t.status || '').toLowerCase();
+      if (st !== 'resolved' && st !== 'closed' && st !== 'fixed') continue;
+      const normStatus: Vulnerability['status'] = 'Fixed';
+      const pKey = (t.project || '').toLowerCase().trim();
+      const aKey = (t.application || '').toLowerCase().trim();
+      if (!showDecommissioned && (decommAppNames.has(pKey) || decommAppNames.has(aKey))) continue;
+      if (projectFilter && projectFilter !== 'all' && pKey !== projectFilter.toLowerCase().trim()) continue;
+      if (appFilter && appFilter !== 'all' && aKey !== appFilter.toLowerCase().trim()) continue;
+      const key = `${(t.cve || '').toUpperCase()}|${pKey}|${aKey}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      out.push({
+        id: `triage::${t.cve}::${t.project || 'noproj'}::${t.application || 'noapp'}`,
+        cve: t.cve,
+        name: t.cve,
+        package: (t.justification || '').match(/\(([^)]+)\s+resolved\)/i)?.[1] || 'Remediated package',
+        version: 'Fixed',
+        project: t.project || 'Default',
+        application: t.application || t.project || 'Service',
+        cvss: 0,
+        epss: 0,
+        severity: 'Medium',
+        status: normStatus,
+        fixVersion: 'Upgraded',
+        age: 'Fixed',
+        description: t.justification || 'Automatically closed after remediation scan.',
+        cwe: 'CWE-20',
+        publishedDate: t.updated_at || '',
+        vexStatus: (t.vex_status as Vulnerability['vexStatus']) || 'fixed',
+        vectorString: '',
+        exploitAvailable: false,
+        affectedVersions: '',
+        ecosystem: 'npm',
+        purl: '',
+        direct: true,
+        dependencyPath: `${t.project || 'Project'} > ${t.application || 'Module'}`,
+        source: 'OSV',
+        ticketId: t.ticket_id || '',
+        firstDetected: t.updated_at || '',
+        lastDetected: t.updated_at || '',
+        sbomVersion: '',
+        scanVersion: 'Latest',
+        statusChanges: normStatus,
+        justification: t.justification || '',
+        owner: t.owner || 'SYSTEM_AUTO_CLOSURE',
+      });
+    }
+    return out;
+  }, [triageRecords, projectScopedVulns, scanFilter, showDecommissioned, decommAppNames, projectFilter, appFilter]);
+
   // Filtered Vulnerabilities
   const filtered = useMemo(() => {
-    return projectScopedVulns.filter((v) => {
+    const sf = statusFilter.toLowerCase();
+    const includeAutoClosedTriage = sf === 'all' || sf === 'resolved' || sf === 'closed' || sf === 'fixed';
+    const sourceList = includeAutoClosedTriage
+      ? [...projectScopedVulns, ...autoClosedFromTriage]
+      : projectScopedVulns;
+    return sourceList.filter((v) => {
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
@@ -317,19 +389,22 @@ export const Vulnerabilities: React.FC = () => {
       const matchesSeverity =
         selectedSeverity === 'All' || v.severity.toLowerCase() === selectedSeverity.toLowerCase();
 
+      const vs = (v.status || 'Open').toLowerCase();
+      const sf = statusFilter.toLowerCase();
       const matchesStatus =
-        statusFilter === 'All' ||
-        v.status.toLowerCase() === statusFilter.toLowerCase() ||
-        (statusFilter.toLowerCase() === 'closed' && (v.status.toLowerCase() === 'resolved' || v.status.toLowerCase() === 'fixed')) ||
-        (statusFilter.toLowerCase() === 'fixed' && (v.status.toLowerCase() === 'resolved' || v.status.toLowerCase() === 'closed')) ||
-        (statusFilter.toLowerCase() === 'resolved' && (v.status.toLowerCase() === 'closed' || v.status.toLowerCase() === 'fixed'));
+        sf === 'all' ||
+        vs === sf ||
+        (sf === 'fixed' && (vs === 'resolved' || vs === 'fixed')) ||
+        ((sf === 'closed' || sf === 'close') && (vs === 'closed' || vs === 'resolved')) ||
+        (sf === 'accepted' && (vs === 'accepted' || vs === 'risk accepted')) ||
+        (sf === 'resolved' && (vs === 'resolved' || vs === 'closed' || vs === 'fixed'));
 
       const matchesVex =
         vexFilter === 'All' || v.vexStatus.toLowerCase() === vexFilter.toLowerCase();
 
       return matchesSearch && matchesSeverity && matchesStatus && matchesVex;
     });
-  }, [projectScopedVulns, searchQuery, selectedSeverity, statusFilter, vexFilter]);
+  }, [projectScopedVulns, autoClosedFromTriage, searchQuery, selectedSeverity, statusFilter, vexFilter]);
 
   // Systematic Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -921,11 +996,8 @@ export const Vulnerabilities: React.FC = () => {
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none"
               >
-                <option value="All">All Statuses</option>
+                <option value="All">All Status</option>
                 <option value="Open">Open</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Closed">Closed</option>
-                <option value="Resolved">Resolved (Auto-Closed)</option>
                 <option value="Fixed">Fixed</option>
                 <option value="Accepted">Accepted</option>
               </select>
@@ -941,7 +1013,6 @@ export const Vulnerabilities: React.FC = () => {
                 <option value="All">All VEX</option>
                 <option value="affected">Affected</option>
                 <option value="not_affected">Not Affected</option>
-                <option value="under_investigation">Under Investigation</option>
                 <option value="fixed">Fixed</option>
               </select>
             </div>

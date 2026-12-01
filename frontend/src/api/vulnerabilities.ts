@@ -190,8 +190,34 @@ export async function listScopedVulnerabilities(params?: {
   };
 }
 
-export function listVulnerabilityTriage(params?: { signal?: AbortSignal }): Promise<VulnerabilityTriageRecord[]> {
-  return request<VulnerabilityTriageRecord[]>('/api/v1/vulnerabilities/triage', { signal: params?.signal });
+export function listVulnerabilityTriage(params?: { signal?: AbortSignal; include_decommissioned?: boolean }): Promise<VulnerabilityTriageRecord[]> {
+  const qs = params?.include_decommissioned ? '?include_decommissioned=true' : '';
+  return request<VulnerabilityTriageRecord[]>(`/api/v1/vulnerabilities/triage${qs}`, { signal: params?.signal });
+}
+
+export interface ApiVulnerabilityHistoryItem {
+  id: string;
+  event_type: string;
+  previous_status: string;
+  new_status: string;
+  actor: string;
+  summary: string;
+  reason: string;
+  source: string;
+  scan_id: string;
+  created_at: string;
+  metadata?: Record<string, unknown>;
+}
+
+export function getVulnerabilityHistory(
+  cveId: string,
+  params?: { project?: string; application?: string },
+): Promise<{ cve: string; items: ApiVulnerabilityHistoryItem[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.project) qs.set('project', params.project);
+  if (params?.application) qs.set('application', params.application);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request(`/api/v1/vulnerabilities/${encodeURIComponent(cveId)}/history${suffix}`);
 }
 
 export function updateVulnerabilityStatus(

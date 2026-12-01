@@ -141,7 +141,8 @@ class ScanService:
                 application_id=application_id,
                 project_name=project_name,
                 application_name=application_name,
-                persist_missing=False,
+                persist_missing=bool(project_id and not application_id and application_name),
+                module_type=module_type,
             )
         if project_name and application_name:
             return self.catalog.ensure_named(

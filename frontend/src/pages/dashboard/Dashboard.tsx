@@ -66,6 +66,7 @@ export const Dashboard: React.FC = () => {
     scansHistory,
     showDecommissioned,
     setShowDecommissioned,
+    triageRecords,
   } = useAppState();
 
   // Shared Chrome Header State
@@ -444,24 +445,38 @@ export const Dashboard: React.FC = () => {
   // Connects directly to backend finding statuses & auto-closure detection
   // =========================================================================
   const movementStats = useMemo(() => {
-    // 1. Auto-Closed vulnerabilities:
-    // Findings marked Resolved, Closed, or Fixed with SYSTEM_AUTO_CLOSURE or auto-closed justification
-    const autoClosedFindings = filteredVulnerabilities.filter(
-      (v) =>
-        (v.status?.toLowerCase() === 'resolved' ||
-          v.status?.toLowerCase() === 'closed' ||
-          v.status?.toLowerCase() === 'fixed') &&
-        ((v.justification && v.justification.toLowerCase().includes('auto-closed')) ||
-          (v as any).owner === 'SYSTEM_AUTO_CLOSURE')
-    ).length;
+    const isResolvedStatus = (st?: string) => {
+      const s = (st || '').toLowerCase();
+      return s === 'resolved' || s === 'closed' || s === 'fixed';
+    };
+    const isAutoClosedEntry = (v: { status?: string; justification?: string; owner?: string }) =>
+      isResolvedStatus(v.status) &&
+      ((v.justification && v.justification.toLowerCase().includes('auto-closed')) ||
+        v.owner === 'SYSTEM_AUTO_CLOSURE');
+
+    const selectedProjObj = selectedProject === 'all' ? null : projects.find((p) => p.id === selectedProject);
+    const autoClosedKeys = new Set<string>();
+    for (const v of filteredVulnerabilities) {
+      if (isAutoClosedEntry(v as any)) {
+        autoClosedKeys.add(`${(v.cve || '').toUpperCase()}|${(v.project || '').toLowerCase()}|${(v.application || '').toLowerCase()}`);
+      }
+    }
+    for (const t of triageRecords || []) {
+      if (!isAutoClosedEntry(t)) continue;
+      const pKey = (t.project || '').toLowerCase().trim();
+      const aKey = (t.application || '').toLowerCase().trim();
+      if (!showDecommissioned && (decommAppNames.has(pKey) || decommAppNames.has(aKey))) continue;
+      if (selectedProjObj) {
+        const target = selectedProjObj.name.toLowerCase().trim();
+        if (pKey !== target && aKey !== target) continue;
+      }
+      autoClosedKeys.add(`${(t.cve || '').toUpperCase()}|${pKey}|${aKey}`);
+    }
+
+    const autoClosedFindings = autoClosedKeys.size;
 
     // Fallback: any resolved/closed findings if autoClosed is 0
-    const allResolved = filteredVulnerabilities.filter(
-      (v) =>
-        v.status?.toLowerCase() === 'resolved' ||
-        v.status?.toLowerCase() === 'closed' ||
-        v.status?.toLowerCase() === 'fixed'
-    ).length;
+    const allResolved = filteredVulnerabilities.filter((v) => isResolvedStatus(v.status)).length;
 
     const finalAutoClosed = autoClosedFindings > 0 ? autoClosedFindings : allResolved;
 
@@ -490,7 +505,7 @@ export const Dashboard: React.FC = () => {
       autoClosedCount: finalAutoClosed,
       reopenedCount: reopenedFindings,
     };
-  }, [filteredVulnerabilities]);
+  }, [filteredVulnerabilities, triageRecords, selectedProject, projects, showDecommissioned, decommAppNames]);
 
   // =========================================================================
   // WIDGET 2: Top Vulnerable Packages by Reach (D4)
@@ -756,7 +771,7 @@ export const Dashboard: React.FC = () => {
             <div className="flex flex-col items-center shrink-0">
               {(() => {
                 const radius = 18;
-                const centerX = 22;
+                const centerX = 24;
                 const centerY = 22;
                 const clampedIndex = Math.min(100, Math.max(0, overallRiskIndex));
                 const angle = Math.PI - (clampedIndex / 100) * Math.PI;
@@ -765,9 +780,9 @@ export const Dashboard: React.FC = () => {
 
                 return (
                   <>
-                    <svg className="w-11 h-6" viewBox="0 0 44 24" fill="none" aria-hidden="true">
+                    <svg className="w-12 h-[26px] block" viewBox="0 0 48 26" fill="none" aria-hidden="true">
                       <path
-                        d="M 4 22 A 18 18 0 0 1 40 22"
+                        d="M 6 22 A 18 18 0 0 1 42 22"
                         stroke="#E2E8F0"
                         className="dark:stroke-[#243247]"
                         strokeWidth="3.5"
@@ -775,16 +790,14 @@ export const Dashboard: React.FC = () => {
                       />
                       {clampedIndex > 0 && (
                         <path
-                          d={`M 4 22 A 18 18 0 ${clampedIndex > 50 ? '1' : '0'} 1 ${endX.toFixed(
-                            2
-                          )} ${endY.toFixed(2)}`}
+                          d={`M 6 22 A 18 18 0 0 1 ${endX.toFixed(2)} ${endY.toFixed(2)}`}
                           stroke={riskAccentColor}
                           strokeWidth="3.5"
                           strokeLinecap="round"
                         />
                       )}
                       <circle
-                        cx={clampedIndex > 0 ? endX : 4}
+                        cx={clampedIndex > 0 ? endX : 6}
                         cy={clampedIndex > 0 ? endY : 22}
                         r="1.8"
                         fill={riskAccentColor}

@@ -277,7 +277,7 @@ def _csv(snap: dict) -> bytes:
     writer = csv.writer(buf)
     writer.writerow(
         [
-            "project", "application", "version", "repository", "commit_sha", "commit_author",
+            "application", "module", "version", "repository", "commit_sha", "commit_author",
             "component", "component_version", "ecosystem", "purl", "license", "scope", "direct", "source_manifest",
         ]
     )
@@ -315,7 +315,7 @@ def _xlsx(snap: dict) -> bytes:
     sheet = book.active
     sheet.title = "SBOM"
     headers = [
-        "Project", "Application", "Version", "Repository", "Commit SHA", "Commit Author",
+        "Application", "Module", "Version", "Repository", "Commit SHA", "Commit Author",
         "Component", "Component Version", "PURL", "Vulnerability", "Severity", "CVSS",
         "Fixed Version", "First Detected", "Status",
     ]

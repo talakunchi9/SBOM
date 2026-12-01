@@ -688,8 +688,8 @@ export const Remediation: React.FC = () => {
                   onChange={(e) => setRiskVexStatus(e.target.value as VexStatus)}
                   className="w-full text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800"
                 >
+                  <option value="affected">affected (Confirmed exploitable)</option>
                   <option value="not_affected">not_affected (Unreachable code path)</option>
-                  <option value="under_investigation">under_investigation (Pending review)</option>
                   <option value="fixed">fixed (Mitigated via WAF/firewall)</option>
                 </select>
               </div>

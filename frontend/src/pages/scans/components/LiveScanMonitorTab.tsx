@@ -56,12 +56,12 @@ export const LiveScanMonitorTab: React.FC<LiveScanMonitorTabProps> = ({
       <div className="flex items-center justify-between pb-1">
         <button
           type="button"
-          onClick={onGoToLaunchScan}
+          onClick={() => navigate('/security-scans')}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-600 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors"
-          title="Back to Launch Scan"
+          title="Back to Security Scans"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back</span>
+          <span>Back to Security Scans</span>
         </button>
       </div>
 

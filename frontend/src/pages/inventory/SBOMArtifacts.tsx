@@ -292,7 +292,7 @@ export const SBOMArtifacts: React.FC = () => {
   };
 
   const handleExportCsv = () => {
-    const headers = ['File Name', 'Format', 'Project', 'Components', 'Signed Status', 'Uploaded'];
+    const headers = ['File Name', 'Format', 'Application', 'Components', 'Signed Status', 'Uploaded'];
     const rows = [
       headers,
       ...filteredArtifacts.map((a) => [a.fileName, a.format, a.project, a.components, a.signed, a.uploaded]),

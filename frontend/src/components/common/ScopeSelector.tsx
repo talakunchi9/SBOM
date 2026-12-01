@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Folder,
   Layers,
@@ -51,7 +52,10 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   });
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
 
   // Decommissioned application identifiers set
   const decommAppNames = useMemo(() => {
@@ -66,10 +70,30 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
     return set;
   }, [projects]);
 
-  // Close dropdown on outside click or Escape key
+  const updateMenuPosition = () => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const padding = 12;
+    const gap = 8;
+    const width = Math.min(384, window.innerWidth - padding * 2);
+    const left = Math.max(padding, Math.min(rect.left, window.innerWidth - width - padding));
+    const spaceBelow = window.innerHeight - rect.bottom - padding - gap;
+    const spaceAbove = rect.top - padding - gap;
+    const openUp = spaceBelow < 240 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(200, Math.min(480, openUp ? spaceAbove : spaceBelow));
+    const top = openUp ? Math.max(padding, rect.top - gap - maxHeight) : rect.bottom + gap;
+    setMenuPos({ top, left, width, maxHeight });
+  };
+
+  // Close dropdown on outside click or Escape key, and keep position inside viewport
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!dropdownRef.current || !dropdownRef.current.contains(target))
+      ) {
         setIsOpen(false);
       }
     };
@@ -81,12 +105,17 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
     };
 
     if (isOpen) {
+      updateMenuPosition();
+      window.addEventListener('resize', updateMenuPosition);
+      window.addEventListener('scroll', updateMenuPosition, true);
       document.addEventListener('mousedown', handleOutsideClick);
       document.addEventListener('keydown', handleKeyDown);
       setTimeout(() => searchInputRef.current?.focus(), 50);
     }
 
     return () => {
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
@@ -266,8 +295,12 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       <div className={`relative flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap ${className}`} ref={rootRef}>
         {/* Main Scope Selector Trigger */}
         <button
+          ref={triggerRef}
           type="button"
-          onClick={() => setIsOpen((prev) => !prev)}
+          onClick={() => {
+            if (!isOpen) updateMenuPosition();
+            setIsOpen((prev) => !prev);
+          }}
           className={`flex items-center gap-2 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all cursor-pointer shadow-2xs max-w-full ${
             isOpen
               ? 'bg-blue-50/80 dark:bg-blue-950/50 border-blue-400 dark:border-blue-700 text-blue-900 dark:text-blue-100 ring-2 ring-blue-500/20'
@@ -294,24 +327,6 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           />
         </button>
 
-        {/* Separate Scan History Button (When an Application or Module is Selected) */}
-        {canShowHistoryControl && (
-          <button
-            type="button"
-            onClick={() =>
-              openHistory(
-                value.project,
-                value.app !== 'all' ? value.app : ''
-              )
-            }
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/80 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shadow-2xs cursor-pointer shrink-0"
-            title={`View scan versions for ${value.project}${value.app !== 'all' ? ` / ${value.app}` : ''}`}
-          >
-            <History className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-            <span className="hidden xs:inline">Scan History</span>
-          </button>
-        )}
-
         {/* Loading Scan Indicator */}
         {loadingScan && (
           <span className="text-[11px] text-blue-600 dark:text-blue-400 font-medium animate-pulse shrink-0">
@@ -319,9 +334,19 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           </span>
         )}
 
-        {/* Hierarchical Dropdown Menu */}
-        {isOpen && (
-          <div className="absolute right-0 top-full mt-2 w-[calc(100vw-2rem)] max-w-sm sm:w-96 bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-800 rounded-2xl shadow-xl z-50 overflow-hidden animate-fadeIn flex flex-col max-h-[75vh] sm:max-h-[480px]">
+        {/* Hierarchical Dropdown Menu (Viewport-clamped portal) */}
+        {isOpen && menuPos && createPortal(
+          <div
+            ref={dropdownRef}
+            style={{
+              position: 'fixed',
+              top: menuPos.top,
+              left: menuPos.left,
+              width: menuPos.width,
+              maxHeight: menuPos.maxHeight,
+            }}
+            className="bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-800 rounded-2xl shadow-xl z-50 overflow-hidden animate-fadeIn flex flex-col"
+          >
             {/* Search Input Bar */}
             <div className="p-2.5 border-b border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-900/40 shrink-0">
               <div className="relative">
@@ -638,7 +663,8 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
                 </button>
               )}
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
 

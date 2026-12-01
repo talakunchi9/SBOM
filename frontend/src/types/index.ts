@@ -40,7 +40,7 @@ export interface Vulnerability {
   cvss: number; // 0.0 - 10.0
   epss: number; // 0.0 - 1.0 (exploit prediction scoring system)
   severity: Severity;
-  status: 'Open' | 'In Progress' | 'Resolved' | 'Wont Fix' | 'Mitigated' | 'Fixed' | 'Risk Accepted' | 'Closed';
+  status: 'Open' | 'In Progress' | 'Resolved' | 'Wont Fix' | 'Mitigated' | 'Fixed' | 'Risk Accepted' | 'Accepted' | 'Closed';
   fixVersion?: string;
   age: string; // e.g. "4d ago"
   description: string;

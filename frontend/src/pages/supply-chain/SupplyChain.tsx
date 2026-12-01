@@ -175,7 +175,7 @@ export const SupplyChain: React.FC = () => {
   }, [allFindings, activeTab, riskFilter, searchQuery]);
 
   const handleExportCsv = () => {
-    const headers = ['Category', 'Package', 'Version', 'Ecosystem', 'Risk', 'Details', 'Project'];
+    const headers = ['Category', 'Package', 'Version', 'Ecosystem', 'Risk', 'Details', 'Application'];
     const rows = filteredFindings.map((f) => [
       f.category,
       f.package,
