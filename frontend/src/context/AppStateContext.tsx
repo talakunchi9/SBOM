@@ -1191,7 +1191,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const childProjects = new Set([targetScan.targetProject, ...childScans.map(s => s.targetProject)]);
         scanComponents = components.filter(c => childProjects.has(c.project));
       } else if (targetScan) {
-        scanComponents = components.filter(c => c.project === targetScan.targetProject);
+        const byScan = components.filter(c => c.scanId && c.scanId === targetScan.id);
+        if (byScan.length > 0) {
+          scanComponents = byScan;
+        } else {
+          scanComponents = components.filter(
+            c =>
+              c.project === targetScan.targetProject &&
+              (!targetScan.appService || !c.projectApplication || c.projectApplication === targetScan.appService)
+          );
+        }
       }
       const exportComponents = scanComponents.length > 0 ? scanComponents : components;
 
@@ -1314,19 +1323,115 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           vulnerabilities: cdxVulns.length > 0 ? cdxVulns : undefined,
         }, null, 2);
       } else if (format === 'csv') {
-        mimeType = 'text/csv';
-        const headers = ['NAME', 'VERSION', 'APPLICATION', 'COMPLIANCE', 'LICENSE', 'TRUST', 'RISK', 'CVES', 'ECOSYSTEM'];
-        const rows = exportComponents.map(c => [
-          `"${c.name}"`,
-          `"${c.version}"`,
-          `"${c.project}"`,
-          `"${c.compliance}%"`,
-          `"${c.license}"`,
-          `"${c.trustScore}"`,
-          `"${c.risk}"`,
-          `"${c.cves}"`,
-          `"${c.ecosystem}"`,
-        ].join(','));
+        mimeType = 'text/csv;charset=utf-8;';
+        const csvEscape = (val: unknown) => {
+          if (val === null || val === undefined) return '""';
+          return `"${String(val).replace(/"/g, '""')}"`;
+        };
+        const targetProj = projects.find(
+          (p) =>
+            p.name.toLowerCase() === projName.toLowerCase() ||
+            (targetScan && p.id === (targetScan as any).catalogProjectId)
+        );
+        const headers = [
+          'application',
+          'module',
+          'application_version',
+          'business_owner',
+          'technical_owner',
+          'repository_url',
+          'branch',
+          'commit_sha',
+          'commit_author',
+          'scan_id',
+          'scan_date',
+          'scan_status',
+          'component',
+          'component_version',
+          'ecosystem',
+          'purl',
+          'license',
+          'scope',
+          'direct',
+          'source_manifest',
+          'component_type',
+          'supplier',
+          'vulnerability_count',
+          'critical_count',
+          'high_count',
+          'medium_count',
+          'low_count',
+          'risk_status',
+        ];
+        const rows = exportComponents.map((c) => {
+          const compApp = targetScan?.targetProject || c.project || '';
+          const compMod = targetScan?.appService || c.projectApplication || '';
+          const matchedVulns = vulnerabilities.filter(
+            (v) =>
+              v.package.toLowerCase() === (c.name || '').toLowerCase() &&
+              (!c.version || !v.version || v.version === c.version) &&
+              (!compApp || !v.project || v.project.toLowerCase() === compApp.toLowerCase()) &&
+              (!compMod || !v.application || v.application.toLowerCase() === compMod.toLowerCase())
+          );
+          let crit = 0;
+          let high = 0;
+          let med = 0;
+          let low = 0;
+          for (const v of matchedVulns) {
+            const sev = (v.severity || '').toLowerCase();
+            if (sev === 'critical') crit += 1;
+            else if (sev === 'high') high += 1;
+            else if (sev === 'medium') med += 1;
+            else if (sev === 'low') low += 1;
+          }
+          const vulnCount = matchedVulns.length > 0 ? matchedVulns.length : (c.cves || 0);
+          const riskStatus =
+            c.risk ||
+            (crit > 0 ? 'Critical' : high > 0 ? 'High' : med > 0 ? 'Medium' : low > 0 ? 'Low' : 'Safe');
+          const repoUrl =
+            (targetScan as any)?.repositoryUrl ||
+            (targetScan?.scanType === 'Remote Git' ? targetScan?.source : '') ||
+            targetProj?.repoUrl ||
+            '';
+          const branch = (targetScan as any)?.branch || targetProj?.branch || '';
+          const scanDate =
+            (targetScan as any)?.completedAt ||
+            (targetScan as any)?.startedAt ||
+            (targetScan as any)?.createdAt ||
+            '';
+          return [
+            compApp,
+            compMod,
+            targetScan?.releaseTag || '',
+            (targetProj as any)?.businessOwner || (targetScan as any)?.businessOwner || '',
+            (targetProj as any)?.technicalOwner || (targetScan as any)?.technicalOwner || '',
+            repoUrl,
+            branch,
+            (targetScan as any)?.commitSha || '',
+            (targetScan as any)?.commitAuthor || (targetScan as any)?.requestedBy || '',
+            targetScan?.id || exportId || '',
+            scanDate,
+            targetScan?.status || '',
+            c.name || '',
+            c.version || '',
+            c.ecosystem || '',
+            c.purl || '',
+            c.license || '',
+            (c as any).dependencyScope || (c.directDependency ? 'required' : 'optional'),
+            c.directDependency ? 'true' : 'false',
+            c.fileName || (c as any).sourceManifest || '',
+            c.fieldType || 'Library',
+            c.supplier || '',
+            vulnCount,
+            crit,
+            high,
+            med,
+            low,
+            riskStatus,
+          ]
+            .map(csvEscape)
+            .join(',');
+        });
         content = [headers.join(','), ...rows].join('\n');
       } else {
         mimeType = 'application/json';
