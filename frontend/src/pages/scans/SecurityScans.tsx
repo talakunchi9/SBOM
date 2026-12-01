@@ -1216,7 +1216,6 @@ export const SecurityScans: React.FC = () => {
                   <ProjectApplicationSelect
                     variant="scan"
                     required={sourceType !== 'bulk'}
-                    allowCreate={true}
                     projectLabel="APPLICATION NAME"
                     applicationLabel="MODULE / SERVICE"
                     projectHint="Registered software application (e.g. PayFlow, Customer Portal)."
