@@ -1,0 +1,14 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "S-BOM Postgres",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "S-BOM",
+      "Username": "sbom",
+      "SSLMode": "prefer"
+    }
+  }
+}
+
