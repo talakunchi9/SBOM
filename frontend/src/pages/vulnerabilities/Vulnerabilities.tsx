@@ -25,15 +25,17 @@ import {
   extractVulnName,
   getPackageOccurrences,
   listProjects,
+  listScopedVulnerabilities,
   PackageOccurrenceUsage,
   PackageOccurrencesResponse,
 } from '../../api/client';
 import { TablePagination } from '../../components/common/TablePagination';
+import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
 
 export const Vulnerabilities: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { vulnerabilities, projects, components, scansHistory, addToast, updateVulnerabilityStatus } = useAppState();
+  const { vulnerabilities, projects, components, scansHistory, addToast, updateVulnerabilityStatus, showDecommissioned, setShowDecommissioned, triageRecords } = useAppState();
 
   // Project, Scan, and App Filter states - initialize from URL query params
   const [projectFilter, setProjectFilter] = useState<string>(searchParams.get('project') || 'all');
@@ -45,9 +47,49 @@ export const Vulnerabilities: React.FC = () => {
   const [selectedSeverity, setSelectedSeverity] = useState<string>(searchParams.get('severity') || 'All');
 
   // Status & VEX filters (toggleable via Filters button)
-  const [showFiltersPanel, setShowFiltersPanel] = useState<boolean>(false);
-  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const urlStatus = searchParams.get('status') || 'All';
+  const [showFiltersPanel, setShowFiltersPanel] = useState<boolean>(urlStatus !== 'All');
+  const [statusFilter, setStatusFilter] = useState<string>(urlStatus);
   const [vexFilter, setVexFilter] = useState<string>('All');
+  const [scanScopedVulns, setScanScopedVulns] = useState<Vulnerability[] | null>(null);
+  const [loadingScanScope, setLoadingScanScope] = useState<boolean>(false);
+
+  useEffect(() => {
+    const nextStatus = searchParams.get('status') || 'All';
+    setStatusFilter(nextStatus);
+    if (nextStatus !== 'All') setShowFiltersPanel(true);
+  }, [searchParams]);
+
+  // Fetch specific older scan vulnerabilities when user selects a non-default scan/version
+  useEffect(() => {
+    if (!scanFilter || scanFilter === 'all') {
+      setScanScopedVulns(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingScanScope(true);
+    listScopedVulnerabilities({
+      scanId: scanFilter,
+      include_decommissioned: showDecommissioned,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setScanScopedVulns(res.items);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setScanScopedVulns(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingScanScope(false);
+        }
+      });
+    return () => controller.abort();
+  }, [scanFilter, showDecommissioned]);
 
   // SC-03: Package occurrence tracking & drawer state
   const [occurrenceStats, setOccurrenceStats] = useState<
@@ -135,167 +177,95 @@ export const Vulnerabilities: React.FC = () => {
     if (urlSearch !== searchQuery) setSearchQuery(urlSearch);
   }, [searchParams]);
 
-  // Build grouped scope options:
-  // 1. Projects (all microservices aggregated)
-  // 2. Individual Scans / Microservices (differentiates multiple scans of the same project name)
-  const scopeOptions = useMemo(() => {
-    // 1. Unique projects
-    const projectSet = new Set<string>();
-    (projects || []).forEach((p) => { if (p.name) projectSet.add(p.name); });
-    (vulnerabilities || []).forEach((v) => { if (v.project) projectSet.add(v.project); });
-    (components || []).forEach((c) => { if (c.project) projectSet.add(c.project); });
-    if (projectFilter && projectFilter !== 'all' && !projectFilter.startsWith('scan:') && !projectFilter.startsWith('app:')) {
-      projectSet.add(projectFilter);
-    }
-
-    const projectList = Array.from(projectSet).sort().map((pName) => {
-      const pVulns = (vulnerabilities || []).filter((v) => (v.project || '').toLowerCase().trim() === pName.toLowerCase().trim());
-      return {
-        id: `project:${pName}`,
-        name: pName,
-        label: `${pName} (All Microservices - ${pVulns.length} vulns)`,
-        count: pVulns.length,
-      };
-    });
-
-    // 2. Individual Scans / Microservices
-    const scanMap = new Map<string, { id: string; project: string; app: string; scanId?: string; count: number }>();
-
-    (scansHistory || []).forEach((scan) => {
-      if (scan.status === 'completed' && scan.targetProject && scan.appService) {
-        const key = `${scan.targetProject.toLowerCase()}|${scan.appService.toLowerCase()}`;
-        const matchingVulns = (vulnerabilities || []).filter((v) => {
-          if (scan.id && v.scanId === scan.id) return true;
-          return (v.project || '').toLowerCase() === scan.targetProject.toLowerCase() &&
-            (v.application || '').toLowerCase() === scan.appService.toLowerCase();
-        });
-        scanMap.set(key, {
-          id: `scan:${scan.id || scan.appService}:${scan.targetProject}:${scan.appService}`,
-          project: scan.targetProject,
-          app: scan.appService,
-          scanId: scan.id,
-          count: matchingVulns.length,
-        });
-      }
-    });
-
-    (vulnerabilities || []).forEach((v) => {
-      const vApp = v.application;
-      if (v.project && vApp && v.project.toLowerCase() !== vApp.toLowerCase()) {
-        const key = `${v.project.toLowerCase()}|${vApp.toLowerCase()}`;
-        if (!scanMap.has(key)) {
-          const matchingVulns = (vulnerabilities || []).filter(
-            (item) => (item.project || '').toLowerCase() === v.project.toLowerCase() &&
-              (item.application || '').toLowerCase() === vApp.toLowerCase()
-          );
-          scanMap.set(key, {
-            id: `scan:${v.scanId || vApp}:${v.project}:${vApp}`,
-            project: v.project,
-            app: vApp,
-            scanId: v.scanId,
-            count: matchingVulns.length,
-          });
-        }
-      }
-    });
-
-    const singleScans = Array.from(scanMap.values()).sort((a, b) => {
-      if (a.project === b.project) return a.app.localeCompare(b.app);
-      return a.project.localeCompare(b.project);
-    }).map((s) => ({
-      id: s.id,
-      project: s.project,
-      app: s.app,
-      label: `${s.project} · ${s.app} (${s.count} vulns)`,
-      count: s.count,
-    }));
-
-    return {
-      projects: projectList,
-      scans: singleScans,
-    };
-  }, [projects, vulnerabilities, components, scansHistory, projectFilter]);
-
-  // Determine which option is currently active in the dropdown
-  const currentScopeValue = useMemo(() => {
-    if (scanFilter && scanFilter !== 'all') {
-      const match = scopeOptions.scans.find((s) => s.id.includes(scanFilter));
-      if (match) return match.id;
-    }
-    if (appFilter && appFilter !== 'all') {
-      const match = scopeOptions.scans.find(
-        (s) => s.app.toLowerCase() === appFilter.toLowerCase() &&
-          (projectFilter === 'all' || s.project.toLowerCase() === projectFilter.toLowerCase())
-      );
-      if (match) return match.id;
-    }
-    if (projectFilter && projectFilter !== 'all') {
-      return `project:${projectFilter}`;
-    }
-    return 'all';
-  }, [scanFilter, appFilter, projectFilter, scopeOptions]);
-
   const activeScanName = useMemo(() => {
-    if (appFilter && appFilter !== 'all') return appFilter;
     if (scanFilter && scanFilter !== 'all') {
-      const match = scopeOptions.scans.find((s) => s.id.includes(scanFilter));
-      if (match?.app) return match.app;
-      const job = (scansHistory || []).find((s) => s.id === scanFilter);
-      if (job?.appService) return job.appService;
+      const targetScan = (scansHistory || []).find((s) => s.id === scanFilter);
+      if (targetScan) {
+        return `${targetScan.targetProject} / ${targetScan.appService || 'Main'} / ${targetScan.releaseTag || 'v1.0.0'}`;
+      }
       return scanFilter.slice(0, 8);
     }
+    if (appFilter && appFilter !== 'all') {
+      return projectFilter !== 'all' ? `${projectFilter} / ${appFilter}` : appFilter;
+    }
     return projectFilter && projectFilter !== 'all' ? projectFilter : '';
-  }, [appFilter, scanFilter, scopeOptions, scansHistory, projectFilter]);
+  }, [appFilter, scanFilter, scansHistory, projectFilter]);
 
-  // Handle scope dropdown change
-  const handleScopeChange = (val: string) => {
+  // Handle unified scope and scan dropdown change
+  const handleScopeChange = (nextScope: ScopeValue | string) => {
     const newParams = new URLSearchParams(searchParams);
-    if (val === 'all') {
+    if (typeof nextScope === 'string') {
+      if (nextScope === 'all') {
+        newParams.delete('project');
+        newParams.delete('scan');
+        newParams.delete('app');
+        setProjectFilter('all');
+        setScanFilter('all');
+        setAppFilter('all');
+      }
+      setSearchParams(newParams);
+      return;
+    }
+
+    const { project, app, scan } = nextScope;
+    if (project === 'all') {
       newParams.delete('project');
       newParams.delete('scan');
       newParams.delete('app');
       setProjectFilter('all');
       setScanFilter('all');
       setAppFilter('all');
-    } else if (val.startsWith('project:')) {
-      const p = val.replace('project:', '');
-      newParams.set('project', p);
-      newParams.delete('scan');
-      newParams.delete('app');
-      setProjectFilter(p);
-      setScanFilter('all');
-      setAppFilter('all');
-    } else if (val.startsWith('scan:')) {
-      const parts = val.split(':');
-      const sid = parts[1];
-      const p = parts[2] || '';
-      const a = parts[3] || '';
-      if (p) newParams.set('project', p);
-      if (a) newParams.set('app', a);
-      if (sid && sid !== 'undefined' && sid !== a) {
-        newParams.set('scan', sid);
-      } else {
-        newParams.delete('scan');
-      }
-      setProjectFilter(p || 'all');
-      setAppFilter(a || 'all');
-      setScanFilter(sid || 'all');
     } else {
-      newParams.set('project', val);
-      newParams.delete('scan');
-      newParams.delete('app');
-      setProjectFilter(val);
-      setScanFilter('all');
-      setAppFilter('all');
+      newParams.set('project', project);
+      setProjectFilter(project);
+
+      if (app === 'all') {
+        newParams.delete('app');
+        setAppFilter('all');
+      } else {
+        newParams.set('app', app);
+        setAppFilter(app);
+      }
+
+      if (scan === 'all') {
+        newParams.delete('scan');
+        setScanFilter('all');
+      } else {
+        newParams.set('scan', scan);
+        setScanFilter(scan);
+      }
     }
     setSearchParams(newParams);
   };
 
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
+
   // Scoped vulnerabilities based on selected single scan, microservice, or project
   const projectScopedVulns = useMemo(() => {
-    // 1. Direct scan ID match
+    let baseList = vulnerabilities || [];
+    if (!showDecommissioned) {
+      baseList = baseList.filter((v) => {
+        const pKey = (v.project || '').toLowerCase().trim();
+        const aKey = (v.application || '').toLowerCase().trim();
+        return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
+      });
+    }
+
+    // 1. Direct scan ID match (fetched from backend for older/specific scan versions)
     if (scanFilter && scanFilter !== 'all') {
-      const byScan = (vulnerabilities || []).filter((v) => v.scanId === scanFilter);
+      if (scanScopedVulns !== null) return scanScopedVulns;
+      const byScan = baseList.filter((v) => v.scanId === scanFilter);
       if (byScan.length > 0) return byScan;
     }
 
@@ -303,7 +273,7 @@ export const Vulnerabilities: React.FC = () => {
     if (appFilter && appFilter !== 'all') {
       const targetApp = appFilter.toLowerCase().trim();
       const targetProj = projectFilter && projectFilter !== 'all' ? projectFilter.toLowerCase().trim() : '';
-      const byApp = (vulnerabilities || []).filter((v) => {
+      const byApp = baseList.filter((v) => {
         const a = (v.application || '').toLowerCase().trim();
         const p = (v.project || '').toLowerCase().trim();
         const appMatches = a === targetApp || (v.scanId && v.scanId.toLowerCase().includes(targetApp));
@@ -316,31 +286,96 @@ export const Vulnerabilities: React.FC = () => {
     // 3. Project-level match (aggregates all microservices for that project)
     if (projectFilter && projectFilter !== 'all') {
       const target = projectFilter.toLowerCase().trim();
-      const exact = (vulnerabilities || []).filter((v) => {
+      const exact = baseList.filter((v) => {
         const p = (v.project || '').toLowerCase().trim();
         return p === target;
       });
       if (exact.length > 0) return exact;
 
       // Fallback matching
-      return (vulnerabilities || []).filter((v) => {
+      return baseList.filter((v) => {
         const p = (v.project || '').toLowerCase().trim();
         const a = (v.application || '').toLowerCase().trim();
         return p === target || a === target || (target.length > 2 && (p.includes(target) || a.includes(target)));
       });
     }
 
-    return vulnerabilities || [];
-  }, [vulnerabilities, projectFilter, scanFilter, appFilter]);
+    return baseList;
+  }, [vulnerabilities, scanScopedVulns, projectFilter, scanFilter, appFilter, showDecommissioned, decommAppNames]);
 
   const criticalCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Critical').length, [projectScopedVulns]);
   const highCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'High').length, [projectScopedVulns]);
   const mediumCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Medium').length, [projectScopedVulns]);
   const lowCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Low').length, [projectScopedVulns]);
 
+  // Auto-closed / resolved triage records that no longer appear in latest-scan findings
+  const autoClosedFromTriage = useMemo<Vulnerability[]>(() => {
+    if (scanFilter && scanFilter !== 'all') return [];
+    const existingKeys = new Set(
+      projectScopedVulns.map(
+        (v) => `${(v.cve || '').toUpperCase()}|${(v.project || '').toLowerCase().trim()}|${(v.application || '').toLowerCase().trim()}`,
+      ),
+    );
+    const out: Vulnerability[] = [];
+    for (const t of triageRecords || []) {
+      const st = (t.status || '').toLowerCase();
+      if (st !== 'resolved' && st !== 'closed' && st !== 'fixed') continue;
+      const normStatus: Vulnerability['status'] = 'Fixed';
+      const pKey = (t.project || '').toLowerCase().trim();
+      const aKey = (t.application || '').toLowerCase().trim();
+      if (!showDecommissioned && (decommAppNames.has(pKey) || decommAppNames.has(aKey))) continue;
+      if (projectFilter && projectFilter !== 'all' && pKey !== projectFilter.toLowerCase().trim()) continue;
+      if (appFilter && appFilter !== 'all' && aKey !== appFilter.toLowerCase().trim()) continue;
+      const key = `${(t.cve || '').toUpperCase()}|${pKey}|${aKey}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      out.push({
+        id: `triage::${t.cve}::${t.project || 'noproj'}::${t.application || 'noapp'}`,
+        cve: t.cve,
+        name: t.cve,
+        package: (t.justification || '').match(/\(([^)]+)\s+resolved\)/i)?.[1] || 'Remediated package',
+        version: 'Fixed',
+        project: t.project || 'Default',
+        application: t.application || t.project || 'Service',
+        cvss: 0,
+        epss: 0,
+        severity: 'Medium',
+        status: normStatus,
+        fixVersion: 'Upgraded',
+        age: 'Fixed',
+        description: t.justification || 'Automatically closed after remediation scan.',
+        cwe: 'CWE-20',
+        publishedDate: t.updated_at || '',
+        vexStatus: (t.vex_status as Vulnerability['vexStatus']) || 'fixed',
+        vectorString: '',
+        exploitAvailable: false,
+        affectedVersions: '',
+        ecosystem: 'npm',
+        purl: '',
+        direct: true,
+        dependencyPath: `${t.project || 'Project'} > ${t.application || 'Module'}`,
+        source: 'OSV',
+        ticketId: t.ticket_id || '',
+        firstDetected: t.updated_at || '',
+        lastDetected: t.updated_at || '',
+        sbomVersion: '',
+        scanVersion: 'Latest',
+        statusChanges: normStatus,
+        justification: t.justification || '',
+        owner: t.owner || 'SYSTEM_AUTO_CLOSURE',
+      });
+    }
+    return out;
+  }, [triageRecords, projectScopedVulns, scanFilter, showDecommissioned, decommAppNames, projectFilter, appFilter]);
+
   // Filtered Vulnerabilities
   const filtered = useMemo(() => {
-    return projectScopedVulns.filter((v) => {
+    const sf = statusFilter.toLowerCase();
+    const includeAutoClosedTriage = sf === 'all' || sf === 'resolved' || sf === 'closed' || sf === 'fixed';
+    const sourceList = includeAutoClosedTriage
+      ? [...projectScopedVulns, ...autoClosedFromTriage]
+      : projectScopedVulns;
+    return sourceList.filter((v) => {
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
@@ -354,19 +389,22 @@ export const Vulnerabilities: React.FC = () => {
       const matchesSeverity =
         selectedSeverity === 'All' || v.severity.toLowerCase() === selectedSeverity.toLowerCase();
 
+      const vs = (v.status || 'Open').toLowerCase();
+      const sf = statusFilter.toLowerCase();
       const matchesStatus =
-        statusFilter === 'All' ||
-        v.status.toLowerCase() === statusFilter.toLowerCase() ||
-        (statusFilter.toLowerCase() === 'closed' && (v.status.toLowerCase() === 'resolved' || v.status.toLowerCase() === 'fixed')) ||
-        (statusFilter.toLowerCase() === 'fixed' && (v.status.toLowerCase() === 'resolved' || v.status.toLowerCase() === 'closed')) ||
-        (statusFilter.toLowerCase() === 'resolved' && (v.status.toLowerCase() === 'closed' || v.status.toLowerCase() === 'fixed'));
+        sf === 'all' ||
+        vs === sf ||
+        (sf === 'fixed' && (vs === 'resolved' || vs === 'fixed')) ||
+        ((sf === 'closed' || sf === 'close') && (vs === 'closed' || vs === 'resolved')) ||
+        (sf === 'accepted' && (vs === 'accepted' || vs === 'risk accepted')) ||
+        (sf === 'resolved' && (vs === 'resolved' || vs === 'closed' || vs === 'fixed'));
 
       const matchesVex =
         vexFilter === 'All' || v.vexStatus.toLowerCase() === vexFilter.toLowerCase();
 
       return matchesSearch && matchesSeverity && matchesStatus && matchesVex;
     });
-  }, [projectScopedVulns, searchQuery, selectedSeverity, statusFilter, vexFilter]);
+  }, [projectScopedVulns, autoClosedFromTriage, searchQuery, selectedSeverity, statusFilter, vexFilter]);
 
   // Systematic Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -748,53 +786,57 @@ export const Vulnerabilities: React.FC = () => {
       {/* Top Container with No Blank Space Above Metric Boxes */}
       <div className="bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
         {/* Project / Single Scan Scope Dropdown Row */}
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          {currentScopeValue !== 'all' ? (
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 rounded-xl text-xs text-blue-900 dark:text-blue-200">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          {projectFilter !== 'all' || appFilter !== 'all' || scanFilter !== 'all' ? (
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 rounded-xl text-xs text-blue-900 dark:text-blue-200 max-w-full overflow-hidden">
               <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
-              <span>
-                {appFilter !== 'all' || scanFilter !== 'all' ? (
+              <span className="truncate">
+                {scanFilter !== 'all' ? (
                   <>
-                    Filtered by scan: <strong className="font-bold">{activeScanName}</strong>
+                    Filtered by version: <strong className="font-bold">{activeScanName}</strong>
+                  </>
+                ) : appFilter !== 'all' ? (
+                  <>
+                    Filtered by module: <strong className="font-bold">{activeScanName}</strong>
                   </>
                 ) : (
                   <>
-                    Filtered by project: <strong className="font-bold">{projectFilter}</strong>
+                    Filtered by application: <strong className="font-bold">{projectFilter}</strong>
                   </>
                 )}
               </span>
+              <button
+                type="button"
+                onClick={() => handleScopeChange('all')}
+                className="ml-auto sm:ml-1 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 cursor-pointer font-bold text-xs shrink-0"
+                title="Reset to all applications and modules"
+              >
+                ✕
+              </button>
             </div>
           ) : (
             <div />
           )}
 
-          <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-1.5 shadow-2xs hover:border-gray-300 dark:hover:border-gray-600 transition-colors">
-            <Folder className="w-4 h-4 text-gray-400 shrink-0" />
-            <select
-              value={currentScopeValue}
-              onChange={(e) => handleScopeChange(e.target.value)}
-              className="text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 max-w-[280px] truncate"
-            >
-              <option value="all">All Projects & Scans (Org Scope)</option>
-              {scopeOptions.projects.length > 0 && (
-                <optgroup label="Projects (All Microservices Combined)">
-                  {scopeOptions.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {scopeOptions.scans.length > 0 && (
-                <optgroup label="Single Scans / Microservices">
-                  {scopeOptions.scans.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+          <div className="flex items-center gap-2.5 self-end sm:self-auto flex-wrap">
+            <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
+
+            <ScopeSelector
+              value={{ project: projectFilter, app: appFilter, scan: scanFilter }}
+              onChange={handleScopeChange}
+              projects={projects}
+              vulnerabilities={vulnerabilities}
+              scansHistory={scansHistory}
+              loadingScan={loadingScanScope}
+            />
           </div>
         </div>
 
@@ -913,7 +955,7 @@ export const Vulnerabilities: React.FC = () => {
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0 flex-wrap">
             {/* Filters Button */}
             <button
               type="button"
@@ -954,11 +996,8 @@ export const Vulnerabilities: React.FC = () => {
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none"
               >
-                <option value="All">All Statuses</option>
+                <option value="All">All Status</option>
                 <option value="Open">Open</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Closed">Closed</option>
-                <option value="Resolved">Resolved (Auto-Closed)</option>
                 <option value="Fixed">Fixed</option>
                 <option value="Accepted">Accepted</option>
               </select>
@@ -974,7 +1013,6 @@ export const Vulnerabilities: React.FC = () => {
                 <option value="All">All VEX</option>
                 <option value="affected">Affected</option>
                 <option value="not_affected">Not Affected</option>
-                <option value="under_investigation">Under Investigation</option>
                 <option value="fixed">Fixed</option>
               </select>
             </div>
@@ -1056,13 +1094,13 @@ export const Vulnerabilities: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                paginatedVulnerabilities.map((v) => {
+                paginatedVulnerabilities.map((v, idx) => {
                   const vulnName = v.name || extractVulnName(v.description, v.cwe || v.cve);
                   const appName = v.application || v.project || 'Service';
 
                   return (
                     <tr
-                      key={v.id}
+                      key={`${v.id}-${idx}`}
                       onClick={() =>
                         navigate(`/vulnerabilities/${encodeURIComponent(v.cve)}`, {
                           state: { vulnerability: v },

@@ -277,19 +277,74 @@ def _csv(snap: dict) -> bytes:
     writer = csv.writer(buf)
     writer.writerow(
         [
-            "project", "application", "version", "repository", "commit_sha", "commit_author",
-            "component", "component_version", "ecosystem", "purl", "license", "scope", "direct", "source_manifest",
+            "application",
+            "module",
+            "application_version",
+            "business_owner",
+            "technical_owner",
+            "repository_url",
+            "branch",
+            "commit_sha",
+            "commit_author",
+            "scan_id",
+            "scan_date",
+            "scan_status",
+            "component",
+            "component_version",
+            "ecosystem",
+            "purl",
+            "license",
+            "scope",
+            "direct",
+            "source_manifest",
+            "component_type",
+            "supplier",
+            "vulnerability_count",
+            "critical_count",
+            "high_count",
+            "medium_count",
+            "low_count",
+            "risk_status",
         ]
     )
+    raw_meta = snap.get("raw_metadata") or {}
+    matches = raw_meta.get("vulnerability_matches") if isinstance(raw_meta, dict) else None
+    matches_by_comp: dict[str, list[dict]] = {}
+    if isinstance(matches, list):
+        for m in matches:
+            if isinstance(m, dict):
+                cid = str(m.get("component_id") or "")
+                matches_by_comp.setdefault(cid, []).append(m)
+
     for comp in snap.get("components") or []:
+        cid = str(comp.get("id") or "")
+        comp_vulns = matches_by_comp.get(cid) or _vulns(comp.get("raw"))
+        crit = sum(1 for v in comp_vulns if str(v.get("severity") or "").upper() == "CRITICAL")
+        high = sum(1 for v in comp_vulns if str(v.get("severity") or "").upper() == "HIGH")
+        med = sum(1 for v in comp_vulns if str(v.get("severity") or "").upper() in ("MEDIUM", "MODERATE"))
+        low = sum(1 for v in comp_vulns if str(v.get("severity") or "").upper() == "LOW")
+        v_count = len(comp_vulns)
+        risk_status = (
+            "Critical" if crit > 0
+            else "High" if high > 0
+            else "Medium" if med > 0
+            else "Low" if low > 0
+            else "Safe"
+        )
         writer.writerow(
             [
                 snap.get("project_id") or "",
                 snap.get("application_id") or "",
                 snap.get("application_version") or "",
+                snap.get("business_owner") or "",
+                snap.get("technical_owner") or "",
                 snap.get("repository_url") or "",
+                snap.get("repository_branch") or "",
                 snap.get("commit_sha") or "",
                 snap.get("commit_author") or "",
+                snap.get("scan_id") or "",
+                _stamp(snap.get("generated_at")),
+                snap.get("scan_status") or "COMPLETED",
                 comp.get("name") or "",
                 comp.get("version") or "",
                 comp.get("ecosystem") or "",
@@ -298,6 +353,14 @@ def _csv(snap: dict) -> bytes:
                 comp.get("scope") or "",
                 "true" if comp.get("direct") else "false",
                 comp.get("source_manifest") or "",
+                comp.get("classification") or comp.get("type") or "library",
+                comp.get("supplier") or "",
+                v_count,
+                crit,
+                high,
+                med,
+                low,
+                risk_status,
             ]
         )
     return buf.getvalue().encode()
@@ -315,7 +378,7 @@ def _xlsx(snap: dict) -> bytes:
     sheet = book.active
     sheet.title = "SBOM"
     headers = [
-        "Project", "Application", "Version", "Repository", "Commit SHA", "Commit Author",
+        "Application", "Module", "Version", "Repository", "Commit SHA", "Commit Author",
         "Component", "Component Version", "PURL", "Vulnerability", "Severity", "CVSS",
         "Fixed Version", "First Detected", "Status",
     ]

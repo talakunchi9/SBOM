@@ -10,8 +10,20 @@ class _FakeScans:
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
 
-    def list_scans(self, org_id: str, limit: int = 100) -> list[dict]:
-        return [row for row in self.rows if row.get("organization_id") == org_id][:limit]
+    def list_scans(
+        self, org_id: str, limit: int = 100, include_decommissioned: bool = False
+    ) -> list[dict]:
+        out = []
+        for row in self.rows:
+            if row.get("organization_id") != org_id:
+                continue
+            if (
+                not include_decommissioned
+                and (row.get("lifecycle_status") or "Active").lower() == "decommissioned"
+            ):
+                continue
+            out.append(row)
+        return out[:limit]
 
 
 class _FakeBoms:
@@ -181,3 +193,101 @@ def test_mitre_targets_still_cover_project_components():
     }
     targets = provider._targets(snap)
     assert len(targets) == 2
+
+
+def test_projects_dashboard_uses_batch_stats():
+    """Verify list_projects leverages get_snapshots_stats_batch when available."""
+    scans = _FakeScans(
+        [
+            {
+                "id": "s1",
+                "organization_id": "default",
+                "project_id": "Gamma",
+                "status": "COMPLETED",
+                "snapshot_id": "snap-g",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ]
+    )
+
+    class _BatchBoms:
+        def __init__(self):
+            self.batch_called = False
+            self.single_called = False
+
+        def get_snapshot(self, snapshot_id: str):
+            self.single_called = True
+            return None
+
+        def get_snapshots_stats_batch(self, snapshot_ids: list[str]):
+            self.batch_called = True
+            return {
+                "snap-g": {
+                    "vuln_count": 1,
+                    "vuln_critical": 1,
+                    "vuln_high": 0,
+                    "vuln_medium": 0,
+                    "vuln_low": 0,
+                    "compliant_components": 5,
+                    "component_count": 5,
+                    "compliance_pct": 100.0,
+                }
+            }
+
+    boms = _BatchBoms()
+    res = list_projects(scans, boms, "default")
+    assert boms.batch_called is True
+    assert boms.single_called is False
+    assert res["summary"]["project_count"] == 1
+    assert res["projects"][0]["name"] == "Gamma"
+    assert res["projects"][0]["vuln_critical"] == 1
+    assert res["projects"][0]["compliance_pct"] == 100.0
+
+
+def test_projects_dashboard_include_decommissioned_parameter():
+    """list_projects passes include_decommissioned to scans.list_scans and respects False/True."""
+    scans = _FakeScans(
+        [
+            {
+                "id": "s-active",
+                "organization_id": "default",
+                "project_id": "ActiveApp",
+                "application_id": "svc-1",
+                "application_name": "svc-1",
+                "source_type": "LOCAL",
+                "status": "COMPLETED",
+                "snapshot_id": "snap-a",
+                "lifecycle_status": "Active",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+            {
+                "id": "s-decom",
+                "organization_id": "default",
+                "project_id": "OldApp",
+                "application_id": "svc-2",
+                "application_name": "svc-2",
+                "source_type": "LOCAL",
+                "status": "COMPLETED",
+                "snapshot_id": "snap-d",
+                "lifecycle_status": "Decommissioned",
+                "created_at": "2026-01-02T00:00:00Z",
+            },
+        ]
+    )
+    boms = _FakeBoms(
+        {
+            "snap-a": {"raw_metadata": {"vulnerability_matches": []}, "components": []},
+            "snap-d": {"raw_metadata": {"vulnerability_matches": [{"vulnerability_id": "CVE-9", "severity": "HIGH"}]}, "components": []},
+        }
+    )
+
+    excluded = list_projects(scans, boms, "default", include_decommissioned=False)
+    assert excluded["summary"]["project_count"] == 1
+    assert excluded["summary"]["total_scans"] == 1
+    assert [p["name"] for p in excluded["projects"]] == ["ActiveApp"]
+
+    included = list_projects(scans, boms, "default", include_decommissioned=True)
+    assert included["summary"]["project_count"] == 2
+    assert included["summary"]["total_scans"] == 2
+    assert {p["name"] for p in included["projects"]} == {"ActiveApp", "OldApp"}
+

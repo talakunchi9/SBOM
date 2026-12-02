@@ -135,5 +135,37 @@ class Audit:
     def __init__(self, db) -> None:
         self.db = db
 
-    def record(self, kind: str, organization_id: str = "", scan_id: str = "", credential_id: str = "", metadata: dict | None = None) -> None:
-        return
+    def record(
+        self,
+        kind: str,
+        organization_id: str = "",
+        scan_id: str = "",
+        credential_id: str = "",
+        metadata: dict | None = None,
+    ) -> None:
+        from app.audit.service import get_current_actor, record_audit
+
+        meta = dict(metadata or {})
+        kind_u = (kind or "").strip().upper()
+        system_events = {"SCAN_COMPLETED", "SCAN_FAILED", "VULN_AUTO_CLOSED", "VULN_DETECTED"}
+        actor = str(meta.pop("actor", "") or get_current_actor(is_system=kind_u in system_events))
+        entity_type = "Credential" if credential_id or "CREDENTIAL" in kind_u else ("Scan" if scan_id or "SCAN" in kind_u else "System")
+        entity_id = credential_id or scan_id or ""
+        source = "System" if kind_u in system_events else ("Scan" if "SCAN" in kind_u else "Manual")
+        summary = str(meta.pop("summary", "") or f"{kind_u.replace('_', ' ').title()}" + (f" ({entity_id})" if entity_id else ""))
+        reason = str(meta.pop("reason", "") or "")
+        record_audit(
+            self.db,
+            org_id=organization_id or "default",
+            event_type=kind_u,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            application_name=str(meta.get("project_id") or meta.get("application_name") or ""),
+            module_name=str(meta.get("module_name") or meta.get("application_id") or ""),
+            scan_id=scan_id or "",
+            actor=actor,
+            summary=summary,
+            reason=reason,
+            source=source,
+            metadata=meta,
+        )

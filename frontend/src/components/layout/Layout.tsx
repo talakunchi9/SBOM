@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopHeader } from './TopHeader';
 import { GlobalSearchModal } from '../common/GlobalSearchModal';
@@ -8,6 +9,22 @@ import { VulnerabilityDrawer } from '../common/VulnerabilityDrawer';
 import { ToastContainer } from '../common/Toast';
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    if (document.documentElement) {
+      document.documentElement.scrollTop = 0;
+    }
+    if (document.body) {
+      document.body.scrollTop = 0;
+    }
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [pathname]);
+
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0f19] text-gray-900 dark:text-gray-100 flex flex-col font-sans">
       {/* Collapsed icon sidebar expanding smoothly on hover */}
@@ -19,7 +36,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <TopHeader />
 
         {/* Page body content */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+        <main ref={mainRef} className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
           {children}
         </main>
       </div>

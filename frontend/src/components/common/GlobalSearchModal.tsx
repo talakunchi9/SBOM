@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAppState } from '../../context/AppStateContext';
 import { useNavigate } from 'react-router-dom';
 import { Search, Package, ShieldAlert, FolderKanban, FileCode, X, ArrowRight } from 'lucide-react';
@@ -10,10 +10,23 @@ type SearchResult =
   | { type: 'project'; name: string };
 
 export const GlobalSearchModal: React.FC = () => {
-  const { searchModalOpen, setSearchModalOpen, searchQuery, setSearchQuery, components, vulnerabilities, projects, setSelectedVulnerability } = useAppState();
+  const { searchModalOpen, setSearchModalOpen, searchQuery, setSearchQuery, components, vulnerabilities, projects, setSelectedVulnerability, showDecommissioned } = useAppState();
   const [localQuery, setLocalQuery] = useState(searchQuery);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
 
   useEffect(() => {
     if (searchModalOpen) {
@@ -40,17 +53,21 @@ export const GlobalSearchModal: React.FC = () => {
 
   const q = localQuery.toLowerCase().trim();
 
-  const matchedProjects = projects.filter(p =>
-    p.name.toLowerCase().includes(q) || p.component.toLowerCase().includes(q) || p.tags?.some(t => t.toLowerCase().includes(q))
-  );
+  const matchedProjects = projects.filter(p => {
+    const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+    if (!showDecommissioned && (status === 'decommissioned' || status === 'inactive')) return false;
+    return p.name.toLowerCase().includes(q) || p.component.toLowerCase().includes(q) || p.tags?.some(t => t.toLowerCase().includes(q));
+  });
 
-  const matchedVulnerabilities = vulnerabilities.filter(v =>
-    v.cve.toLowerCase().includes(q) || v.package.toLowerCase().includes(q) || v.description.toLowerCase().includes(q)
-  );
+  const matchedVulnerabilities = vulnerabilities.filter(v => {
+    if (!showDecommissioned && decommAppNames.has((v.project || '').toLowerCase().trim())) return false;
+    return v.cve.toLowerCase().includes(q) || v.package.toLowerCase().includes(q) || v.description.toLowerCase().includes(q);
+  });
 
-  const matchedComponents = components.filter(c =>
-    c.name.toLowerCase().includes(q) || c.license.toLowerCase().includes(q) || c.project.toLowerCase().includes(q) || c.ecosystem.toLowerCase().includes(q)
-  );
+  const matchedComponents = components.filter(c => {
+    if (!showDecommissioned && decommAppNames.has((c.project || '').toLowerCase().trim())) return false;
+    return c.name.toLowerCase().includes(q) || c.license.toLowerCase().includes(q) || c.project.toLowerCase().includes(q) || c.ecosystem.toLowerCase().includes(q);
+  });
 
   const totalResults = matchedProjects.length + matchedVulnerabilities.length + matchedComponents.length;
 

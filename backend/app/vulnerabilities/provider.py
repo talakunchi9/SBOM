@@ -39,6 +39,10 @@ MAX_ADVISORIES = 2000
 MAX_CVE = 250
 
 
+class VulnerabilityLookupError(RuntimeError):
+    """Raised when an external vulnerability lookup fails or is incomplete."""
+
+
 class VulnProvider:
     def __init__(self, kind: str, timeout: float, mitre_base: str) -> None:
         self.kind = kind.lower()
@@ -51,6 +55,7 @@ class VulnProvider:
         return "mitre" if self.kind == "mitre" else "osv"
 
     def correlate(self, snap: dict) -> None:
+        snap.setdefault("raw_metadata", {})["vuln_lookup_completed"] = False
         if self.kind == "osv":
             self._correlate_osv(snap)
         else:
@@ -71,17 +76,21 @@ class VulnProvider:
 
     def _query_batch(self, queries: list[dict]) -> list[dict]:
         results = []
-        with httpx.Client(timeout=self.timeout) as client:
-            for start in range(0, len(queries), 500):
-                chunk = queries[start : start + 500]
-                response = client.post("https://api.osv.dev/v1/querybatch", json={"queries": chunk})
-                response.raise_for_status()
-                results.extend(response.json().get("results") or [])
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                for start in range(0, len(queries), 500):
+                    chunk = queries[start : start + 500]
+                    response = client.post("https://api.osv.dev/v1/querybatch", json={"queries": chunk})
+                    response.raise_for_status()
+                    results.extend(response.json().get("results") or [])
+        except (httpx.HTTPError, ValueError) as exc:
+            raise VulnerabilityLookupError(f"OSV batch query failed: {exc}") from exc
         return results
 
     def _correlate_osv(self, snap: dict) -> None:
         targets = self._targets(snap)
         if not targets:
+            snap.setdefault("raw_metadata", {})["vuln_lookup_completed"] = True
             return
         results = self._query_batch([item for _, item in targets])
         matches = []
@@ -119,10 +128,12 @@ class VulnProvider:
         snap.setdefault("raw_metadata", {})
         snap["raw_metadata"]["vulnerability_matches"] = matches
         snap["raw_metadata"]["vulnerability_provider"] = "osv"
+        snap["raw_metadata"]["vuln_lookup_completed"] = True
 
     def _correlate_mitre(self, snap: dict) -> None:
         targets = self._targets(snap)
         if not targets:
+            snap.setdefault("raw_metadata", {})["vuln_lookup_completed"] = True
             return
         results = self._query_batch([item for _, item in targets])
         candidates = []
@@ -181,6 +192,7 @@ class VulnProvider:
                     },
                 )
         if not candidates:
+            snap.setdefault("raw_metadata", {})["vuln_lookup_completed"] = True
             return
         fetched = self._mitre_records([item["cve"] for item in candidates])
 
@@ -256,6 +268,7 @@ class VulnProvider:
         snap.setdefault("raw_metadata", {})
         snap["raw_metadata"]["vulnerability_matches"] = matches
         snap["raw_metadata"]["vulnerability_provider"] = "mitre"
+        snap["raw_metadata"]["vuln_lookup_completed"] = True
 
     def _advisories(self, ids: list[str]) -> dict[str, dict]:
         unique = []
@@ -276,11 +289,13 @@ class VulnProvider:
             try:
                 with httpx.Client(timeout=self.timeout) as client:
                     response = client.get(url, headers={"Accept": "application/json"})
-                if response.status_code // 100 != 2:
+                if response.status_code == 404:
                     return adv_id, None
+                if response.status_code // 100 != 2:
+                    raise VulnerabilityLookupError(f"OSV advisory {adv_id} returned HTTP {response.status_code}")
                 return adv_id, response.json()
-            except httpx.HTTPError:
-                return adv_id, None
+            except (httpx.HTTPError, ValueError) as exc:
+                raise VulnerabilityLookupError(f"OSV advisory {adv_id} failed: {exc}") from exc
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             futures = [pool.submit(fetch, adv_id) for adv_id in unique]
@@ -311,13 +326,15 @@ class VulnProvider:
             try:
                 with httpx.Client(timeout=self.timeout) as client:
                     response = client.get(url, headers={"Accept": "application/json"})
-                if response.status_code // 100 != 2:
+                if response.status_code == 404:
                     return cve, None
+                if response.status_code // 100 != 2:
+                    raise VulnerabilityLookupError(f"OSV record {cve} returned HTTP {response.status_code}")
                 res = extract_cvss_from_osv(response.json())
                 self._osv_cache[cve] = res
                 return cve, res
-            except (httpx.HTTPError, ValueError):
-                return cve, None
+            except (httpx.HTTPError, ValueError) as exc:
+                raise VulnerabilityLookupError(f"OSV record {cve} failed: {exc}") from exc
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             futures = [pool.submit(fetch, cve) for cve in unique]
@@ -346,11 +363,13 @@ class VulnProvider:
             try:
                 with httpx.Client(timeout=self.timeout, follow_redirects=False) as client:
                     response = client.get(url, headers={"Accept": "application/json", "User-Agent": "bom-engine"})
-                if response.status_code == 404 or response.status_code // 100 != 2:
+                if response.status_code == 404:
                     return cve, None
+                if response.status_code // 100 != 2:
+                    raise VulnerabilityLookupError(f"MITRE record {cve} returned HTTP {response.status_code}")
                 finding = _parse_mitre(response.json())
-            except (httpx.HTTPError, ValueError):
-                return cve, None
+            except (httpx.HTTPError, ValueError) as exc:
+                raise VulnerabilityLookupError(f"MITRE record {cve} failed: {exc}") from exc
             if finding:
                 self._cache[cve] = finding
             return cve, finding

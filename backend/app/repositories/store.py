@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from app.core.db import finish
+
+log = logging.getLogger("bom.store")
 
 
 _FIELD_TYPES = {
@@ -103,7 +106,7 @@ class ScanRepo:
                       COALESCE(s.sbom_id,''), COALESCE(s.description,''),
                       COALESCE(a.lifecycle_status, 'Active') as lifecycle_status
                FROM scans s
-               LEFT JOIN applications a ON s.catalog_project_id = a.id
+               LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
                WHERE s.id = ?""",
             (scan_id,),
         ).fetchone()
@@ -121,11 +124,12 @@ class ScanRepo:
         ).fetchone()
         return _scan_row(row) if row else None
 
-    def list_scans(self, org_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    def list_scans(self, org_id: str, limit: int = 100, include_decommissioned: bool = False) -> list[dict[str, Any]]:
         if limit <= 0 or limit > 500:
             limit = 100
+        decom_filter = "" if include_decommissioned else "AND (COALESCE(a.lifecycle_status, 'Active') <> 'Decommissioned')"
         rows = self.db.execute(
-            """SELECT s.id, s.organization_id, s.project_id, s.application_id, s.application_name,
+            f"""SELECT s.id, s.organization_id, s.project_id, s.application_id, s.application_name,
                       s.application_version, s.version_strategy, s.bom_type, s.source_type, s.scan_status,
                       s.scan_stage, s.error_code, s.error_message, s.idempotency_key, s.created_at,
                       s.started_at, s.completed_at, COALESCE(s.bulk_scan_id,''), s.bulk_row_number,
@@ -137,6 +141,7 @@ class ScanRepo:
                FROM scans s
                LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
                WHERE s.organization_id = ? AND s.scan_status <> 'IGNORED'
+               {decom_filter}
                ORDER BY s.created_at DESC LIMIT ?""",
             (org_id, limit),
         ).fetchall()
@@ -158,12 +163,12 @@ class ScanRepo:
         )
         finish(self.db)
 
-    def mark_failed(self, scan_id: str, code: str, message: str) -> None:
+    def mark_failed(self, scan_id: str, code: str, message: str, stage: str = "FAILED") -> None:
         now = iso(utcnow())
         self.db.execute(
-            """UPDATE scans SET scan_status='FAILED', scan_stage='FAILED', error_code=?, error_message=?, completed_at=?
+            """UPDATE scans SET scan_status='FAILED', scan_stage=?, error_code=?, error_message=?, completed_at=?
                WHERE id=? AND scan_status <> 'CANCELLED'""",
-            (code, message, now, scan_id),
+            (stage or "FAILED", code, message, now, scan_id),
         )
         finish(self.db)
 
@@ -349,6 +354,29 @@ class JobQueue:
                 self.db.rollback()
             self.db.begin()
             try:
+                # Reclaim or fail stale RUNNING jobs whose visibility deadline has expired
+                self.db.execute(
+                    """UPDATE scans
+                       SET job_status='FAILED',
+                           scan_status='FAILED',
+                           scan_stage='FAILED',
+                           error_code='SCAN_TIMEOUT',
+                           error_message='Scan timed out after exceeding maximum worker attempts',
+                           job_error_code='SCAN_TIMEOUT',
+                           job_error_message='Scan timed out after exceeding maximum worker attempts',
+                           job_completed_at=?,
+                           completed_at=?
+                       WHERE job_status='RUNNING' AND next_attempt_at <= ? AND attempts >= max_attempts""",
+                    (now_s, now_s, now_s),
+                )
+                self.db.execute(
+                    """UPDATE scans
+                       SET job_status='QUEUED',
+                           scan_status='PENDING',
+                           scan_stage='QUEUED'
+                       WHERE job_status='RUNNING' AND next_attempt_at <= ? AND attempts < max_attempts""",
+                    (now_s,),
+                )
                 row = self.db.execute(claim_sql, (now_s,)).fetchone()
                 if row is None:
                     self.db.commit()
@@ -570,6 +598,90 @@ class BomRepo:
         ).fetchall()
         return {(row[0] or "", row[1] or "", row[2] or "") for row in rows}
 
+    def get_snapshots_stats_batch(self, snapshot_ids: list[str]) -> dict[str, dict[str, Any]]:
+        unique_ids = list(dict.fromkeys(str(sid).strip() for sid in snapshot_ids if str(sid).strip()))
+        if not unique_ids:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        placeholders = ",".join("?" for _ in unique_ids)
+        try:
+            with self.db.lock:
+                # 1. Fetch raw_metadata for all snapshots in a single query
+                rows = self.db.execute(
+                    f"SELECT id, raw_metadata FROM sboms WHERE id IN ({placeholders})",
+                    tuple(unique_ids),
+                ).fetchall()
+
+                raw_meta_by_id = {}
+                for r in rows:
+                    raw = {}
+                    if r["raw_metadata"]:
+                        try:
+                            raw = json.loads(r["raw_metadata"]) if isinstance(r["raw_metadata"], str) else dict(r["raw_metadata"])
+                        except Exception:
+                            pass
+                    raw_meta_by_id[str(r["id"])] = raw
+
+                # 2. Fetch component totals & compliance passes in one aggregate query
+                comp_rows = self.db.execute(
+                    f"""SELECT sbom_id, COUNT(*) AS total_count,
+                               SUM(CASE WHEN raw_component LIKE ? 
+                                          OR raw_component LIKE ? THEN 1 ELSE 0 END) AS compliant_count
+                        FROM sbom_components
+                        WHERE sbom_id IN ({placeholders})
+                        GROUP BY sbom_id""",
+                    ('%"compliance_pass": true%', '%"compliance_pass":true%', *unique_ids),
+                ).fetchall()
+
+                comp_stats_by_id = {}
+                for cr in comp_rows:
+                    comp_stats_by_id[str(cr["sbom_id"])] = {
+                        "total": int(cr["total_count"] or 0),
+                        "compliant": int(cr["compliant_count"] or 0),
+                    }
+
+            for sid in unique_ids:
+                raw_meta = raw_meta_by_id.get(sid, {})
+                matches = raw_meta.get("vulnerability_matches") or []
+                seen = set()
+                critical = 0
+                high = 0
+                medium = 0
+                low = 0
+                for match in matches:
+                    vid = str(match.get("vulnerability_id") or "")
+                    if not vid or vid in seen:
+                        continue
+                    seen.add(vid)
+                    sev = str(match.get("severity") or "").upper()
+                    if sev == "CRITICAL":
+                        critical += 1
+                    elif sev == "HIGH":
+                        high += 1
+                    elif sev == "MEDIUM":
+                        medium += 1
+                    elif sev == "LOW":
+                        low += 1
+
+                c_info = comp_stats_by_id.get(sid, {"total": 0, "compliant": 0})
+                tot = c_info["total"]
+                comp = c_info["compliant"]
+                pct = round((comp / tot) * 100.0, 1) if tot else 0.0
+
+                result[sid] = {
+                    "vuln_count": len(seen),
+                    "vuln_critical": critical,
+                    "vuln_high": high,
+                    "vuln_medium": medium,
+                    "vuln_low": low,
+                    "compliant_components": comp,
+                    "component_count": tot,
+                    "compliance_pct": pct,
+                }
+        except Exception as e:
+            log.warning("get_snapshots_stats_batch error: %s", e)
+        return result
+
     def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
         row = self.db.execute(
             """SELECT id, organization_id, project_id, application_id, scan_id,
@@ -696,6 +808,7 @@ class BomRepo:
         *,
         limit: int = 200,
         cursor: str | None = None,
+        include_decommissioned: bool = False,
     ) -> dict[str, Any]:
         page_size = min(max(int(limit or 200), 1), 500)
         params: list[Any] = [organization_id]
@@ -704,6 +817,7 @@ class BomRepo:
             created_at, component_id = _decode_cursor(cursor)
             cursor_sql = "AND (c.created_at, c.id) < (?, ?)"
             params.extend([created_at, component_id])
+        decom_filter = "" if include_decommissioned else "AND (COALESCE(p.lifecycle_status, 'Active') <> 'Decommissioned')"
         params.append(page_size + 1)
         rows = self.db.execute(
             f"""SELECT c.id, c.name, c.version, c.ecosystem, c.package_url AS purl,
@@ -715,6 +829,7 @@ class BomRepo:
                JOIN applications p ON p.id = c.application_id
                JOIN modules m ON m.id = c.module_id
                WHERE c.organization_id = ?
+               {decom_filter}
                {cursor_sql}
                ORDER BY c.created_at DESC, c.id DESC
                LIMIT ?""",

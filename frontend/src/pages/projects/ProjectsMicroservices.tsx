@@ -51,7 +51,7 @@ export const ProjectsMicroservices: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { addToast, components, vulnerabilities, scansHistory } = useAppState();
+  const { addToast, components, vulnerabilities, scansHistory, showDecommissioned, setShowDecommissioned } = useAppState();
   const tabSearch = location.search;
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'All Statuses');
@@ -84,6 +84,7 @@ export const ProjectsMicroservices: React.FC = () => {
         const data = await listProjects({
           q: searchQuery.trim() || undefined,
           status: statusFilter,
+          include_decommissioned: showDecommissioned,
         });
         if (cancelled) return;
         setSummary(data.summary || EMPTY_SUMMARY);
@@ -110,7 +111,7 @@ export const ProjectsMicroservices: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, statusFilter, addToast]);
+  }, [searchQuery, statusFilter, addToast, showDecommissioned]);
 
   const emptyMessage = useMemo(() => {
     if (loading) return 'Loading projects discovered from scans…';
@@ -286,6 +287,16 @@ export const ProjectsMicroservices: React.FC = () => {
               <option value="Needs Attention">Needs Attention</option>
               <option value="Healthy">Healthy</option>
             </select>
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
           </div>
         </div>
 
@@ -326,7 +337,12 @@ export const ProjectsMicroservices: React.FC = () => {
                         className="py-3.5 pr-4 font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap cursor-pointer hover:underline hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
                         title={`Click to view details for ${p.name}`}
                       >
-                        {p.name}
+                        <span>{p.name}</span>
+                        {p.lifecycle_status === 'Decommissioned' && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                            Decommissioned
+                          </span>
+                        )}
                       </td>
 
                       {/* 2. OWNERSHIP */}
@@ -396,11 +412,11 @@ export const ProjectsMicroservices: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setSelectedProjectModal(p)}
-                            className="px-2.5 py-1 text-xs font-semibold rounded-lg text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors cursor-pointer flex items-center gap-1.5"
+                            className="px-2.5 py-1 text-xs font-semibold rounded-lg text-blue-700 dark:text-blue-300 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors cursor-pointer flex items-center gap-1.5"
                             title={`View details for ${p.name}`}
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>View Details</span>
+                            {/* <span>View Details</span> */}
                           </button>
                         </div>
                       </td>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Ticket,
@@ -28,7 +28,7 @@ import { RemediationTicket, VexStatus } from '../../types';
 export const Remediation: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { tickets, vulnerabilities, projects, selectedVulnerability, updateTicketStatus, addToast } = useAppState();
+  const { tickets, vulnerabilities, projects, selectedVulnerability, updateTicketStatus, addToast, showDecommissioned, setShowDecommissioned } = useAppState();
 
   const [localTickets, setLocalTickets] = useState<RemediationTicket[]>(tickets);
 
@@ -99,7 +99,23 @@ export const Remediation: React.FC = () => {
     }
   }, [searchParams, selectedVulnerability]);
 
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
+
   const filteredTickets = localTickets.filter((t) => {
+    if (!showDecommissioned && decommAppNames.has((t.project || '').toLowerCase().trim())) {
+      return false;
+    }
     const matchesStatus = statusFilter === 'All' || t.status === statusFilter;
     const matchesPriority = priorityFilter === 'All' || t.priority.startsWith(priorityFilter);
     const cleanProjectFilter = projectFilter.toLowerCase().replace(/[\s-_]/g, '');
@@ -187,6 +203,17 @@ export const Remediation: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0 flex-nowrap">
+            {/* Show decommissioned toggle */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
+
             {/* Project Context Filter - Styled Button Dropdown */}
             <div className="relative inline-flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs hover:border-gray-300 dark:hover:border-gray-600 transition-colors">
               <Folder className="w-3.5 h-3.5 text-gray-500 dark:text-gray-400 absolute left-2.5 pointer-events-none" />
@@ -661,8 +688,8 @@ export const Remediation: React.FC = () => {
                   onChange={(e) => setRiskVexStatus(e.target.value as VexStatus)}
                   className="w-full text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800"
                 >
+                  <option value="affected">affected (Confirmed exploitable)</option>
                   <option value="not_affected">not_affected (Unreachable code path)</option>
-                  <option value="under_investigation">under_investigation (Pending review)</option>
                   <option value="fixed">fixed (Mitigated via WAF/firewall)</option>
                 </select>
               </div>

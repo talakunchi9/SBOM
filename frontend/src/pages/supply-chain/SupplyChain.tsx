@@ -21,14 +21,30 @@ export const SupplyChain: React.FC = () => {
   const {
     components,
     vulnerabilities,
+    projects,
     systemStatus,
     triggerSelfHeal,
     addToast,
+    showDecommissioned,
+    setShowDecommissioned,
   } = useAppState();
 
   const [activeTab, setActiveTab] = useState<'all' | 'copyleft' | 'transitive' | 'unsigned' | 'malicious' | 'typosquat'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [riskFilter, setRiskFilter] = useState('all');
+
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
 
   // Derive live supply-chain findings from components and vulnerabilities
   const allFindings = useMemo(() => {
@@ -45,6 +61,9 @@ export const SupplyChain: React.FC = () => {
 
     // 1. Copyleft exposure (GPL, AGPL, SSPL, LGPL, etc.)
     components.forEach((c) => {
+      if (!showDecommissioned && decommAppNames.has((c.project || '').toLowerCase().trim())) {
+        return;
+      }
       const lic = (c.license || '').toUpperCase();
       if (lic.includes('GPL') || lic.includes('AGPL') || lic.includes('SSPL') || lic.includes('COPYLEFT')) {
         list.push({
@@ -62,6 +81,9 @@ export const SupplyChain: React.FC = () => {
 
     // 2. Transitive CVEs
     vulnerabilities.forEach((v) => {
+      if (!showDecommissioned && decommAppNames.has((v.project || '').toLowerCase().trim())) {
+        return;
+      }
       const matchingComp = components.find(c => c.name.toLowerCase() === v.package.toLowerCase());
       const isTransitive = matchingComp ? !matchingComp.directDependency : false;
       if (isTransitive || v.cve) {
@@ -82,6 +104,9 @@ export const SupplyChain: React.FC = () => {
     vulnerabilities
       .filter((v) => (v.severity || '').toUpperCase() === 'CRITICAL')
       .forEach((v) => {
+        if (!showDecommissioned && decommAppNames.has((v.project || '').toLowerCase().trim())) {
+          return;
+        }
         list.push({
           id: `malicious-${v.id || v.cve}`,
           category: 'Malicious / critical',
@@ -95,7 +120,7 @@ export const SupplyChain: React.FC = () => {
       });
 
     return list;
-  }, [components, vulnerabilities]);
+  }, [components, vulnerabilities, showDecommissioned, decommAppNames]);
 
   // Compute metric counts
   const copyleftCount = useMemo(() => allFindings.filter((f) => f.category === 'Copyleft').length, [allFindings]);
@@ -150,7 +175,7 @@ export const SupplyChain: React.FC = () => {
   }, [allFindings, activeTab, riskFilter, searchQuery]);
 
   const handleExportCsv = () => {
-    const headers = ['Category', 'Package', 'Version', 'Ecosystem', 'Risk', 'Details', 'Project'];
+    const headers = ['Category', 'Package', 'Version', 'Ecosystem', 'Risk', 'Details', 'Application'];
     const rows = filteredFindings.map((f) => [
       f.category,
       f.package,
@@ -220,7 +245,17 @@ export const SupplyChain: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showDecommissioned}
+              onChange={(e) => setShowDecommissioned(e.target.checked)}
+              className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+            />
+            <span>Show decommissioned</span>
+          </label>
+
           <button
             type="button"
             onClick={() => navigate('/software-inventory')}

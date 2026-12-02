@@ -35,6 +35,13 @@ import { ComponentFieldType, LicenseType, Severity, Ecosystem } from '../../type
 import { parseUploadedSbom, type ParsedSbomUpload } from './parseUploadedSbom';
 import { UploadInventoryModal } from './UploadInventoryModal';
 import { TablePagination } from '../../components/common/TablePagination';
+import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
+import { PackageHistoryDrawer } from './components/PackageHistoryDrawer';
+import { InventoryAuditLogDrawer } from './components/InventoryAuditLogDrawer';
+import { PackageOccurrencesDrawer } from './components/PackageOccurrencesDrawer';
+import { DeleteComponentModal } from './components/DeleteComponentModal';
+import { IngestManifestModal } from './components/IngestManifestModal';
+import { AuditExportModal } from './components/AuditExportModal';
 
 // Client-side CSV export helper
 const exportTableToCsv = (filename: string, rows: (string | number)[][]) => {
@@ -63,7 +70,7 @@ export const SoftwareInventory: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { addToast, components, projects, scansHistory, vulnerabilities, setAddDependencyModalOpen, addComponents, deleteComponent } = useAppState();
+  const { addToast, components, projects, scansHistory, vulnerabilities, setAddDependencyModalOpen, addComponents, deleteComponent, showDecommissioned, setShowDecommissioned } = useAppState();
   const tabSearch = location.search;
 
   // Memoized map of component occurrences across vulnerability findings
@@ -270,54 +277,95 @@ export const SoftwareInventory: React.FC = () => {
   const [parsedSbom, setParsedSbom] = useState<ParsedSbomUpload | null>(null);
   const [sbomParseError, setSbomParseError] = useState<string | null>(null);
 
-  // Catalog components with Project Name, Project Application, File Name, and Scan ID
-  const mockComponents: Array<{
-    id: string;
-    projectName: string;
-    projectApplication: string;
-    scanId?: string;
-    name: string;
-    packageName: string;
-    version: string;
-    fieldType: string;
-    fileName: string;
-    license: string;
-    vulnerabilities: number;
-    purl: string;
-    riskLevel: string;
-    riskBadge: string;
-    ecosystem: string;
-    directDependency: boolean;
-  }> = (components || []).map((comp) => {
-    const proj = (projects || []).find((p) => p.name === comp.project);
-    return {
-      id: comp.id,
-      projectName: comp.project || proj?.name || '',
-      projectApplication: comp.projectApplication || proj?.component || '',
-      scanId: comp.scanId,
-      name: comp.name,
-      packageName: comp.packageName || comp.name,
-      version: comp.version,
-      fieldType: comp.fieldType || 'Library',
-      fileName: comp.fileName || comp.fieldType || 'package.json',
-      license: comp.license,
-      vulnerabilities: comp.cves || 0,
-      purl: comp.purl,
-      riskLevel: comp.risk,
-      ecosystem: comp.ecosystem || 'npm',
-      directDependency: comp.directDependency !== undefined ? comp.directDependency : true,
-      riskBadge:
-        comp.risk === 'Critical'
-          ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300'
-          : comp.risk === 'High'
-            ? 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300'
-            : comp.risk === 'Medium'
-              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
-              : comp.risk === 'Low'
-                ? 'bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300',
+  // Decommissioned application identifiers set
+  const decommAppNames = useMemo(() => {
+    const set = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (p.name) set.add(p.name.toLowerCase().trim());
+        if (p.id) set.add(p.id.toLowerCase().trim());
+      }
+    });
+    return set;
+  }, [projects]);
+
+  // Build a lookup from vulnerabilities for components loaded from inventory_components
+  const vulnStatsByPkg = useMemo(() => {
+    const rank = (sev: string) => {
+      switch ((sev || '').toLowerCase()) {
+        case 'critical': return 4;
+        case 'high': return 3;
+        case 'medium': return 2;
+        case 'low': return 1;
+        default: return 0;
+      }
     };
-  });
+    const riskFrom = (r: number): 'Critical' | 'High' | 'Medium' | 'Low' | 'Safe' =>
+      r === 4 ? 'Critical' : r === 3 ? 'High' : r === 2 ? 'Medium' : r === 1 ? 'Low' : 'Safe';
+    const map = new Map<string, { count: number; maxRank: number; risk: 'Critical' | 'High' | 'Medium' | 'Low' | 'Safe' }>();
+    for (const v of vulnerabilities || []) {
+      if ((v.status || '').toLowerCase() === 'closed' || (v.status || '').toLowerCase() === 'remediated') continue;
+      const pkg = (v.package || '').toLowerCase().trim();
+      const ver = (v.version || '').toLowerCase().trim();
+      const proj = (v.project || '').toLowerCase().trim();
+      const keys = [`${proj}|${pkg}|${ver}`, `|${pkg}|${ver}`];
+      const r = rank(v.severity);
+      for (const k of keys) {
+        const cur = map.get(k) || { count: 0, maxRank: 0, risk: 'Safe' as const };
+        const nextRank = Math.max(cur.maxRank, r);
+        map.set(k, { count: cur.count + 1, maxRank: nextRank, risk: riskFrom(nextRank) });
+      }
+    }
+    return map;
+  }, [vulnerabilities]);
+
+  // Catalog components with Project Name, Project Application, File Name, and Scan ID
+  const mockComponents = useMemo(() => {
+    const base = (components || []).filter((comp) => {
+      if (showDecommissioned) return true;
+      const pName = (comp.project || '').toLowerCase().trim();
+      const aName = (comp.projectApplication || '').toLowerCase().trim();
+      return !decommAppNames.has(pName) && !decommAppNames.has(aName);
+    });
+
+    return base.map((comp) => {
+      const proj = (projects || []).find((p) => p.name === comp.project);
+      const pkgKey = (comp.packageName || comp.name || '').toLowerCase().trim();
+      const verKey = (comp.version || '').toLowerCase().trim();
+      const projKey = (comp.project || proj?.name || '').toLowerCase().trim();
+      const vStat = vulnStatsByPkg.get(`${projKey}|${pkgKey}|${verKey}`) || vulnStatsByPkg.get(`|${pkgKey}|${verKey}`);
+      const cveCount = comp.cves && comp.cves > 0 ? comp.cves : (vStat?.count || 0);
+      const effectiveRisk = comp.risk && comp.risk !== 'Safe' ? comp.risk : (vStat?.risk || comp.risk || 'Safe');
+      return {
+        id: comp.id,
+        projectName: comp.project || proj?.name || '',
+        projectApplication: comp.projectApplication || proj?.component || '',
+        scanId: comp.scanId,
+        name: comp.name,
+        packageName: comp.packageName || comp.name,
+        version: comp.version,
+        fieldType: comp.fieldType || 'Library',
+        fileName: comp.fileName || comp.fieldType || 'package.json',
+        license: comp.license,
+        vulnerabilities: cveCount,
+        purl: comp.purl,
+        riskLevel: effectiveRisk,
+        ecosystem: comp.ecosystem || 'npm',
+        directDependency: comp.directDependency !== undefined ? comp.directDependency : true,
+        riskBadge:
+          effectiveRisk === 'Critical'
+            ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300'
+            : effectiveRisk === 'High'
+              ? 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300'
+              : effectiveRisk === 'Medium'
+                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'
+                : effectiveRisk === 'Low'
+                  ? 'bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300',
+      };
+    });
+  }, [components, projects, showDecommissioned, decommAppNames, vulnStatsByPkg]);
 
   // Grouped options for the scope selector dropdown:
   // 1. Projects (all microservices aggregated)
@@ -428,52 +476,56 @@ export const SoftwareInventory: React.FC = () => {
     return projectFilter && projectFilter !== 'All Projects' ? projectFilter : '';
   }, [appFilter, scanFilter, scopeOptions, scansHistory, projectFilter]);
 
-  const handleScopeChange = (val: string) => {
+  const handleScopeChange = (nextScope: ScopeValue | string) => {
     const params = new URLSearchParams(searchParams);
-    if (val === 'All Projects' || val === 'all') {
+    if (typeof nextScope === 'string') {
+      if (nextScope === 'All Projects' || nextScope === 'all') {
+        params.delete('project');
+        params.delete('scan');
+        params.delete('app');
+        setProjectFilter('All Projects');
+        setScanFilter('all');
+        setAppFilter('all');
+      }
+      setSearchParams(params, { replace: true });
+      setCurrentPage(1);
+      return;
+    }
+
+    const { project, app, scan } = nextScope;
+    if (project === 'all' || project === 'All Projects') {
       params.delete('project');
       params.delete('scan');
       params.delete('app');
       setProjectFilter('All Projects');
       setScanFilter('all');
       setAppFilter('all');
-    } else if (val.startsWith('project:')) {
-      const p = val.replace('project:', '');
-      params.set('project', p);
-      params.delete('scan');
-      params.delete('app');
-      setProjectFilter(p);
-      setScanFilter('all');
-      setAppFilter('all');
-    } else if (val.startsWith('scan:')) {
-      const parts = val.split(':');
-      const sid = parts[1];
-      const p = parts[2] || '';
-      const a = parts[3] || '';
-      if (p) params.set('project', p);
-      if (a) params.set('app', a);
-      if (sid && sid !== 'undefined' && sid !== a) {
-        params.set('scan', sid);
-      } else {
-        params.delete('scan');
-      }
-      setProjectFilter(p || 'All Projects');
-      setAppFilter(a || 'all');
-      setScanFilter(sid || 'all');
     } else {
-      params.set('project', val);
-      params.delete('scan');
-      params.delete('app');
-      setProjectFilter(val);
-      setScanFilter('all');
-      setAppFilter('all');
+      params.set('project', project);
+      setProjectFilter(project);
+
+      if (app === 'all') {
+        params.delete('app');
+        setAppFilter('all');
+      } else {
+        params.set('app', app);
+        setAppFilter(app);
+      }
+
+      if (scan === 'all') {
+        params.delete('scan');
+        setScanFilter('all');
+      } else {
+        params.set('scan', scan);
+        setScanFilter(scan);
+      }
     }
     setSearchParams(params, { replace: true });
     setCurrentPage(1);
   };
 
   // Filtering
-  const filteredComponents = mockComponents.filter((comp) => {
+  const filteredComponents = useMemo(() => mockComponents.filter((comp) => {
     const q = searchQuery.toLowerCase();
     const matchSearch =
       !q ||
@@ -516,7 +568,7 @@ export const SoftwareInventory: React.FC = () => {
       (sourceFilter === 'Transitive' && !comp.directDependency);
 
     return matchProject && matchSearch && matchType && matchLicense && matchRisk && matchSource;
-  });
+  }), [mockComponents, searchQuery, projectFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter]);
 
   const writeFiltersToUrl = (next: {
     q?: string;
@@ -560,7 +612,14 @@ export const SoftwareInventory: React.FC = () => {
   };
 
   const kpiComponents = filteredComponents;
-  const uniqueProjects = useMemo(() => new Set(kpiComponents.map((c) => c.projectName)), [kpiComponents]);
+  const uniqueMicroservices = useMemo(
+    () => new Set(
+      kpiComponents
+        .map((c) => `${(c.projectName || '').toLowerCase().trim()}::${(c.projectApplication || c.projectName || '').toLowerCase().trim()}`)
+        .filter((k) => k !== '::'),
+    ),
+    [kpiComponents],
+  );
   const vulnerablePackages = useMemo(() => kpiComponents.filter((c) => c.vulnerabilities > 0).length, [kpiComponents]);
   const auditGaps = useMemo(
     () => kpiComponents.filter((c) => c.riskLevel === 'Critical' || c.riskLevel === 'High').length,
@@ -578,7 +637,10 @@ export const SoftwareInventory: React.FC = () => {
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
   const startIndex = (safeCurrentPage - 1) * pageSize;
   const endIndex = Math.min(startIndex + pageSize, totalItems);
-  const paginatedComponents = filteredComponents.slice(startIndex, endIndex);
+  const paginatedComponents = useMemo(
+    () => filteredComponents.slice(startIndex, endIndex),
+    [filteredComponents, startIndex, endIndex],
+  );
 
   // Fetch occurrence statistics for paginated components
   useEffect(() => {
@@ -634,38 +696,105 @@ export const SoftwareInventory: React.FC = () => {
     const dataToExport = filteredComponents;
     const headers = [
       'Application Name',
+      'Application Version',
+      'Ownership Type',
+      'Vendor Name',
       'Module Name',
+      'Source',
+      'Repository / Branch',
+      'Giving By',
       'Component Name',
       'Package Name',
       'Version',
+      'PURL',
       'Occurrence',
-      'File Name',
+      'Location / File Path',
+      'Dependency Type',
+      'Ecosystem',
       'License',
+      'Supplier / Publisher',
       'Vulnerabilities',
-      'P-URL',
-      'Risk Level',
     ];
+
+    // Pre-index original components and scans for fast metadata lookup
+    const rawCompById = new Map((components || []).map((comp) => [comp.id, comp]));
+    const scanById = new Map((scansHistory || []).map((s) => [s.id, s]));
+
     const rows = [
       headers,
       ...dataToExport.map((c) => {
+        const rawComp = rawCompById.get(c.id);
+        const matchedScan =
+          (c.scanId ? scanById.get(c.scanId) : undefined) ||
+          (scansHistory || []).find(
+            (s) =>
+              (s.targetProject || '').toLowerCase() === (c.projectName || '').toLowerCase() &&
+              (!c.projectApplication || (s.appService || '').toLowerCase() === c.projectApplication.toLowerCase())
+          );
+        const matchedProj = (projects || []).find(
+          (p) => (p.name || '').toLowerCase() === (c.projectName || '').toLowerCase()
+        );
+
         const pkgKey = (c.packageName || c.name || '').toLowerCase().trim();
         const stats = occurrenceStats[pkgKey];
         const local = componentOccurrenceMap.get(pkgKey);
         const count = stats?.count ?? local?.count ?? 1;
         const appsCount = stats?.appsCount ?? local?.appsCount ?? 1;
         const occString = `${count} (${appsCount} app${appsCount === 1 ? '' : 's'})`;
+
+        const rawAppVer = (matchedScan?.releaseTag || matchedProj?.version || '').trim();
+        const appVersion = rawAppVer
+          ? rawAppVer.toLowerCase().startsWith('v')
+            ? rawAppVer
+            : `v${rawAppVer}`
+          : 'v1.0.0';
+
+        const ownershipType =
+          (matchedScan as any)?.developmentType ||
+          (matchedProj as any)?.ownership ||
+          matchedScan?.businessOwner ||
+          'In-house';
+
+        const vendorName =
+          (matchedScan as any)?.vendorName ||
+          (matchedProj as any)?.vendor_name ||
+          ((matchedScan as any)?.developmentType === 'Vendor' ? matchedScan?.businessOwner : '') ||
+          '—';
+
+        const sourceVal = matchedScan?.scanType || (matchedProj as any)?.source || 'Local Source';
+
+        const repoBranch =
+          (matchedProj as any)?.repo_branch ||
+          (matchedProj?.repoUrl
+            ? matchedProj.branch
+              ? `${matchedProj.repoUrl} · ${matchedProj.branch}`
+              : matchedProj.repoUrl
+            : '') ||
+          (matchedScan?.scanType === 'Remote Git' ? matchedScan?.source : '') ||
+          '—';
+
+        const givingBy = rawComp?.createdBy || matchedScan?.requestedBy || matchedScan?.createdBy || 'Asha Mehta';
+
         return [
-          c.projectName,
-          c.projectApplication,
+          c.projectName || '—',
+          appVersion,
+          ownershipType,
+          vendorName,
+          c.projectApplication || '—',
+          sourceVal,
+          repoBranch,
+          givingBy,
           c.name,
           c.packageName,
           c.version,
+          c.purl || '',
           occString,
           c.fileName || c.fieldType || 'package.json',
-          c.license,
+          c.directDependency ? 'Direct' : 'Transitive',
+          c.ecosystem || 'npm',
+          c.license || 'Unknown',
+          rawComp?.supplier || '—',
           c.vulnerabilities,
-          c.purl,
-          c.riskLevel,
         ];
       }),
     ];
@@ -877,12 +1006,12 @@ export const SoftwareInventory: React.FC = () => {
           <div className="mt-3 flex items-end justify-between">
             <div>
               <h2 className="text-2xl font-black text-gray-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors leading-none">
-                {appFilter !== 'all' || scanFilter !== 'all' ? 1 : (projectFilter !== 'All Projects' ? new Set(kpiComponents.map(c => c.projectApplication || c.projectName)).size : uniqueProjects.size)}
+                {appFilter !== 'all' || scanFilter !== 'all' ? 1 : uniqueMicroservices.size}
               </h2>
               <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1 flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span>
-                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueProjects.size} active services`)}>
-                  {appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueProjects.size} active services`)}
+                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}>
+                  {appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}
                 </span>
               </p>
             </div>
@@ -1055,36 +1184,17 @@ export const SoftwareInventory: React.FC = () => {
             </div>
 
             {/* Project & Scan Scope Filter Selector */}
-            <div className="flex items-center gap-1.5 bg-gray-50/70 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg px-2.5 py-1.5 shadow-2xs shrink-0">
-              <Folder className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-              <select
-                value={currentScopeValue}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                className="text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 max-w-[190px] truncate"
-                title="Filter components by project or scan"
-              >
-                <option value="All Projects">All Projects & Scans</option>
-                {scopeOptions.projects.length > 0 && (
-                  <optgroup label="Projects (All Microservices Combined)">
-                    {scopeOptions.projects.map((p) => (
-                      <option key={`tb-proj-${p.name}`} value={`project:${p.name}`}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {scopeOptions.scans.length > 0 && (
-                  <optgroup label="Single Scans / Microservices">
-                    {scopeOptions.scans.map((s) => (
-                      <option key={`tb-scan-${s.id}`} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-
+            <ScopeSelector
+              value={{
+                project: projectFilter === 'All Projects' ? 'all' : projectFilter,
+                app: appFilter,
+                scan: scanFilter,
+              }}
+              onChange={handleScopeChange}
+              projects={projects}
+              vulnerabilities={vulnerabilities}
+              scansHistory={scansHistory}
+            />
             {/* Filter Toggle Button */}
             <button
               type="button"
@@ -1101,6 +1211,18 @@ export const SoftwareInventory: React.FC = () => {
                 <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
               )}
             </button>
+
+            {/* Show decommissioned toggle */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                checked={showDecommissioned}
+                onChange={(e) => setShowDecommissioned(e.target.checked)}
+                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+              />
+              <span>Show decommissioned</span>
+            </label>
+
           </div>
 
           {/* Right: Action Buttons Group (Add Inventory, Upload SBOM, Export CSV) */}
@@ -1117,14 +1239,14 @@ export const SoftwareInventory: React.FC = () => {
             </button>
 
             {/* Upload File Button - Opens Excel/CSV Upload Modal */}
-            <button
+            {/* <button
               onClick={() => setUploadInventoryModalOpen(true)}
               className="px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap transition-all"
               title="Upload Inventory Excel or CSV File"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>Upload File</span>
-            </button>
+            </button> */}
 
             {/* Export CSV Button */}
             <button
@@ -1164,33 +1286,6 @@ export const SoftwareInventory: React.FC = () => {
               <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mr-1">
                 Filter by:
               </span>
-
-              <select
-                value={currentScopeValue}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                className="text-xs px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs hover:border-blue-300 transition-colors max-w-[210px] truncate"
-                title="Filter by project or scan"
-              >
-                <option value="All Projects">All Projects & Scans</option>
-                {scopeOptions.projects.length > 0 && (
-                  <optgroup label="Projects (All Microservices Combined)">
-                    {scopeOptions.projects.map((p) => (
-                      <option key={`fp-proj-${p.name}`} value={`project:${p.name}`}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {scopeOptions.scans.length > 0 && (
-                  <optgroup label="Single Scans / Microservices">
-                    {scopeOptions.scans.map((s) => (
-                      <option key={`fp-scan-${s.id}`} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
 
               <select
                 value={typeFilter}
@@ -1465,232 +1560,52 @@ export const SoftwareInventory: React.FC = () => {
       {/* ================================================================= */}
       {/* MODAL 1: INGEST MANIFEST MODAL (Excel Sr 12) - High-End Redesign  */}
       {/* ================================================================= */}
-      {ingestModalOpen && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn overflow-y-auto">
-          <div className="bg-white dark:bg-[#111827] rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden">
-            {/* Modal Header */}
-            <div className="px-6 py-5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between">
-              <div className="flex items-center gap-3.5">
-                <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center border border-blue-100 dark:border-blue-900/60 shadow-xs shrink-0">
-                  <FileCode className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white tracking-tight">
-                    Ingest Software Manifest
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Extract package coordinates, lockfiles, and dependency relationships
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIngestModalOpen(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                title="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <IngestManifestModal
+        isOpen={ingestModalOpen}
+        onClose={() => setIngestModalOpen(false)}
+        manifestFileName={manifestFileName}
+        onManifestFileNameChange={setManifestFileName}
+        manifestContent={manifestContent}
+        onManifestContentChange={setManifestContent}
+        onIngest={() => {
+          if (!manifestContent.trim() && !manifestFileName) {
+            addToast({
+              type: 'warning',
+              title: 'Manifest Required',
+              message: 'Please paste manifest content or choose a manifest file before ingesting.',
+            });
+            return;
+          }
+          setIngestModalOpen(false);
+          addToast({
+            type: 'success',
+            title: 'Manifest Ingested',
+            message: `Extracted dependencies from ${manifestFileName || 'dependency manifest'}. Catalog refreshed.`,
+          });
+        }}
+      />
 
-            {/* Modal Body */}
-            <div className="p-6 space-y-5">
-              {/* File Dropzone */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-2">
-                  Upload Manifest File
-                </label>
-                <div className="border-2 border-dashed border-blue-200/90 dark:border-blue-900/60 hover:border-blue-500 dark:hover:border-blue-400 rounded-2xl p-6 text-center bg-gradient-to-b from-blue-50/30 to-slate-50/50 dark:from-blue-950/20 dark:to-slate-900/20 transition-all group">
-                  <div className="w-11 h-11 rounded-xl bg-blue-100/80 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto mb-2.5 group-hover:scale-105 transition-transform shadow-2xs">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  {manifestFileName ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-full text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{manifestFileName}</span>
-                    </span>
-                  ) : (
-                    <div>
-                      <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
-                        Drag and drop package manifest, or{' '}
-                        <label
-                          htmlFor="manifest-file"
-                          className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                        >
-                          browse file
-                        </label>
-                      </p>
-                      <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">
-                        package.json, pom.xml, requirements.txt, Cargo.toml, go.mod
-                      </p>
-                    </div>
-                  )}
-                  <input
-                    type="file"
-                    id="manifest-file"
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files[0]) {
-                        setManifestFileName(e.target.files[0].name);
-                      }
-                    }}
-                  />
-                  {!manifestFileName && (
-                    <label
-                      htmlFor="manifest-file"
-                      className="mt-3 inline-block px-3.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-50 cursor-pointer shadow-2xs transition-colors"
-                    >
-                      Choose Manifest
-                    </label>
-                  )}
-                </div>
-              </div>
-
-              {/* Paste textarea */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-2">
-                  Or Paste Raw Manifest Content
-                </label>
-                <textarea
-                  rows={4}
-                  value={manifestContent}
-                  onChange={(e) => setManifestContent(e.target.value)}
-                  placeholder='{\n  "dependencies": {\n    "axios": "^1.7.4"\n  }\n}'
-                  className="w-full text-xs font-mono p-3 bg-gray-50/70 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all resize-none shadow-2xs"
-                />
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-6 py-4 bg-gray-50/70 dark:bg-gray-850/70 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setIngestModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors cursor-pointer shadow-2xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!manifestContent.trim() && !manifestFileName) {
-                    addToast({
-                      type: 'warning',
-                      title: 'Manifest Required',
-                      message: 'Please paste manifest content or choose a manifest file before ingesting.',
-                    });
-                    return;
-                  }
-                  setIngestModalOpen(false);
-                  addToast({
-                    type: 'success',
-                    title: 'Manifest Ingested',
-                    message: `Extracted dependencies from ${manifestFileName || 'dependency manifest'}. Catalog refreshed.`,
-                  });
-                }}
-                className="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-xl shadow-md shadow-blue-500/20 flex items-center gap-2 cursor-pointer transition-all"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Ingest & Parse</span>
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-      {/* ================================================================= */}
-      {/* MODAL 2: 1-CLICK AUDIT EXPORT MODAL (Excel Sr 12) - High-End      */}
-      {/* ================================================================= */}
-      {auditModalOpen && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn overflow-y-auto">
-          <div className="bg-white dark:bg-[#111827] rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden">
-            {/* Modal Header */}
-            <div className="px-6 py-5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between">
-              <div className="flex items-center gap-3.5">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-100 dark:border-emerald-900/60 shadow-xs shrink-0">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white tracking-tight">
-                    Regulatory Audit Dossier Export
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Signed compliance package for CERT-In, ISO 27001, and SOC 2
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAuditModalOpen(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                title="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-6 space-y-4">
-              <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                Generate an audit-ready compliance package containing cryptographic SBOM attestations, NTIA minimum elements verification, and vulnerability mitigation records.
-              </p>
-
-              <div className="space-y-2.5 bg-gray-50/80 dark:bg-gray-800/60 p-4 rounded-xl border border-gray-200/80 dark:border-gray-700/80 text-xs">
-                <div className="flex justify-between items-center py-0.5">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium">Compliance Target:</span>
-                  <span className="font-bold text-gray-900 dark:text-white">CERT-In / ISO 27001 / SOC 2</span>
-                </div>
-                <div className="flex justify-between items-center py-0.5">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium">Components Included:</span>
-                  <span className="font-semibold text-gray-900 dark:text-white">{mockComponents.length} Normalized P-URLs</span>
-                </div>
-                <div className="flex justify-between items-center py-0.5">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium">Cryptographic Signing:</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>NIST P-256 Verified</span>
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-6 py-4 bg-gray-50/70 dark:bg-gray-850/70 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setAuditModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors cursor-pointer shadow-2xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const auditContent = [
-                    ['Audit Report', 'SQUAD1 Software Supply Chain Compliance'],
-                    ['Generated', new Date().toISOString()],
-                    ['Total Components', String(mockComponents.length)],
-                    ['CERT-In Readiness', '100%'],
-                    ['ISO 27001 Readiness', '100%'],
-                  ];
-                  exportTableToCsv(`audit-export-${Date.now()}.csv`, auditContent);
-                  setAuditModalOpen(false);
-                  addToast({
-                    type: 'success',
-                    title: 'Audit Package Exported',
-                    message: 'Compliance dossier downloaded successfully.',
-                  });
-                }}
-                className="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 rounded-xl shadow-md shadow-emerald-500/20 flex items-center gap-2 cursor-pointer transition-all"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Generate & Download</span>
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <AuditExportModal
+        isOpen={auditModalOpen}
+        onClose={() => setAuditModalOpen(false)}
+        componentsCount={mockComponents.length}
+        onDownload={() => {
+          const auditContent = [
+            ['Audit Report', 'SQUAD1 Software Supply Chain Compliance'],
+            ['Generated', new Date().toISOString()],
+            ['Total Components', String(mockComponents.length)],
+            ['CERT-In Readiness', '100%'],
+            ['ISO 27001 Readiness', '100%'],
+          ];
+          exportTableToCsv(`audit-export-${Date.now()}.csv`, auditContent);
+          setAuditModalOpen(false);
+          addToast({
+            type: 'success',
+            title: 'Audit Package Exported',
+            message: 'Compliance dossier downloaded successfully.',
+          });
+        }}
+      />
       {/* ================================================================= */}
       {uploadModalOpen && createPortal(
         <div className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn overflow-y-auto">
@@ -1832,413 +1747,43 @@ export const SoftwareInventory: React.FC = () => {
       )}
 
 
-      {/* Delete Component with Reason Modal */}
-      {deleteTarget && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn overflow-y-auto">
-          <div className="bg-white dark:bg-[#111827] rounded-2xl max-w-md w-full shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden p-6 space-y-4">
-            <div className="flex items-center gap-3 text-red-600 dark:text-red-400">
-              <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/50">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <h3 className="text-base font-semibold text-gray-900 dark:text-white">Delete Inventory Component</h3>
-            </div>
-            <p className="text-xs text-gray-600 dark:text-gray-300">
-              You are removing <span className="font-semibold text-gray-900 dark:text-white">{deleteTarget.name}@{deleteTarget.version}</span>.
-              Please provide a justification to record in the audit trail.
-            </p>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">Reason for Removal *</label>
-              <textarea
-                rows={3}
-                value={deleteReason}
-                onChange={(e) => setDeleteReason(e.target.value)}
-                placeholder="e.g. Deprecated package replaced by native module / False positive"
-                className="w-full text-xs px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-red-500/20"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                onClick={() => { setDeleteTarget(null); setDeleteReason(''); }}
-                className="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={!deleteReason.trim()}
-                onClick={() => {
-                  if (deleteTarget && deleteReason.trim()) {
-                    deleteComponent(deleteTarget.id, deleteReason.trim());
-                    setDeleteTarget(null);
-                    setDeleteReason('');
-                  }
-                }}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer shadow-sm"
-              >
-                Confirm Delete
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <DeleteComponentModal
+        deleteTarget={deleteTarget}
+        deleteReason={deleteReason}
+        onReasonChange={setDeleteReason}
+        onCancel={() => { setDeleteTarget(null); setDeleteReason(''); }}
+        onConfirm={() => {
+          if (deleteTarget && deleteReason.trim()) {
+            deleteComponent(deleteTarget.id, deleteReason.trim());
+            setDeleteTarget(null);
+            setDeleteReason('');
+          }
+        }}
+      />
 
-      {/* Package History Drawer */}
-      {historyPackage && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex justify-end bg-black/60 animate-fadeIn">
-          <div className="absolute inset-0 cursor-pointer" onClick={() => setHistoryPackage(null)} />
-          <div className="relative w-full max-w-2xl bg-white dark:bg-[#0f172a] shadow-2xl h-full flex flex-col border-l border-gray-200 dark:border-gray-800 z-10 animate-in slide-in-from-right duration-200">
-            {/* Header */}
-            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
-                  <History className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                    {historyPackage}
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 font-normal">
-                      Version Timeline
-                    </span>
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Chronological evolution across scans, upgrades, and manual overrides
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setHistoryPackage(null)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <PackageHistoryDrawer
+        historyPackage={historyPackage}
+        onClose={() => setHistoryPackage(null)}
+        loadingHistory={loadingHistory}
+        historyData={historyData}
+      />
 
-            {/* Summary Cards */}
-            <div className="p-6 border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/30 grid grid-cols-3 gap-3">
-              <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800 shadow-xs">
-                <span className="text-[11px] text-gray-500 dark:text-gray-400">Total Events</span>
-                <p className="text-lg font-bold text-gray-900 dark:text-white mt-0.5">{historyData?.total_events || 0}</p>
-              </div>
-              <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800 shadow-xs">
-                <span className="text-[11px] text-gray-500 dark:text-gray-400">Distinct Versions</span>
-                <p className="text-lg font-bold text-blue-600 dark:text-blue-400 mt-0.5">{historyData?.distinct_versions?.length || 0}</p>
-              </div>
-              <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800 shadow-xs">
-                <span className="text-[11px] text-gray-500 dark:text-gray-400">Latest Version</span>
-                <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-1 truncate">
-                  {historyData?.distinct_versions && historyData.distinct_versions.length > 0
-                    ? historyData.distinct_versions[historyData.distinct_versions.length - 1]
-                    : 'N/A'}
-                </p>
-              </div>
-            </div>
+      <InventoryAuditLogDrawer
+        showAuditLog={showAuditLog}
+        onClose={() => setShowAuditLog(false)}
+        loadingAudit={loadingAudit}
+        auditItems={auditItems}
+      />
 
-            {/* Timeline List */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              {loadingHistory ? (
-                <div className="py-12 text-center text-xs text-gray-500">Loading version history...</div>
-              ) : (!historyData || historyData.timeline.length === 0) ? (
-                <div className="py-12 text-center text-xs text-gray-500">No historical events recorded for this package.</div>
-              ) : (
-                <div className="relative pl-6 space-y-6 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-200 dark:before:bg-gray-800">
-                  {historyData.timeline.map((evt, idx) => {
-                    const isUpgraded = evt.change_type === 'UPGRADED';
-                    const isAdded = evt.change_type === 'ADDED';
-                    const isRemove = evt.change_type === 'REMOVE';
-
-                    let badgeColor = 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300';
-                    if (isUpgraded) badgeColor = 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900';
-                    else if (isAdded) badgeColor = 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900';
-                    else if (isRemove) badgeColor = 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300 border border-red-200 dark:border-red-900';
-
-                    return (
-                      <div key={idx} className="relative group">
-                        <div className={`absolute -left-[27px] top-1.5 w-3 h-3 rounded-full border-2 bg-white dark:bg-[#0f172a] ${isUpgraded ? 'border-blue-500' : isAdded ? 'border-emerald-500' : isRemove ? 'border-red-500' : 'border-gray-400'
-                          }`} />
-                        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-3.5 shadow-xs space-y-2">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeColor}`}>
-                                {evt.change_type}
-                              </span>
-                              <span className="text-xs font-mono font-semibold text-gray-900 dark:text-white">
-                                v{evt.version}
-                              </span>
-                              {evt.previous_version && (
-                                <span className="text-[10px] text-gray-400">
-                                  (from v{evt.previous_version})
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[10px] text-gray-400">
-                              {evt.timestamp ? new Date(evt.timestamp).toLocaleString() : ''}
-                            </span>
-                          </div>
-
-                          <div className="text-xs text-gray-600 dark:text-gray-300 space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-gray-400">Scope:</span>
-                              <span className="font-medium text-gray-900 dark:text-gray-200">{evt.application} / {evt.module}</span>
-                            </div>
-                            {evt.source_manifest && (
-                              <div className="flex items-center gap-2">
-                                <span className="text-gray-400">Manifest:</span>
-                                <span className="font-mono text-[11px] text-gray-500">{evt.source_manifest}</span>
-                              </div>
-                            )}
-                            {evt.reason && (
-                              <div className="flex items-start gap-2 pt-1 border-t border-gray-100 dark:border-gray-800/60">
-                                <span className="text-gray-400">Note:</span>
-                                <span className="text-gray-700 dark:text-gray-300 italic">{evt.reason}</span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* Audit Log Drawer */}
-      {showAuditLog && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex justify-end bg-black/60 animate-fadeIn">
-          <div className="absolute inset-0 cursor-pointer" onClick={() => setShowAuditLog(false)} />
-          <div className="relative w-full max-w-2xl bg-white dark:bg-[#0f172a] shadow-2xl h-full flex flex-col border-l border-gray-200 dark:border-gray-800 z-10 animate-in slide-in-from-right duration-200">
-            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-                  <ClipboardList className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white">Inventory Audit Log</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Tracks manual additions, removals with reason, and automated scan closures
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowAuditLog(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-3">
-              {loadingAudit ? (
-                <div className="py-12 text-center text-xs text-gray-500">Loading audit log...</div>
-              ) : auditItems.length === 0 ? (
-                <div className="py-12 text-center text-xs text-gray-500">No audit log entries found.</div>
-              ) : (
-                auditItems.map((item) => (
-                  <div key={item.id} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${item.action === 'ADD' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' :
-                            item.action === 'REMOVE' ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300' :
-                              item.action === 'VULN_STATUS_CHANGE' ? 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300' :
-                                'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                          }`}>
-                          {item.action === 'VULN_STATUS_CHANGE' ? 'VULN STATUS' : item.action}
-                        </span>
-                        <span className="text-xs font-semibold text-gray-900 dark:text-white">
-                          {item.component_name} {item.action === 'VULN_STATUS_CHANGE' ? `→ ${item.component_version}` : `@ ${item.component_version}`}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-gray-400">
-                        {item.created_at ? new Date(item.created_at).toLocaleString() : ''}
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-600 dark:text-gray-300">
-                      <span className="text-gray-400">Reason: </span>
-                      {item.reason || 'None provided'}
-                    </p>
-                    <div className="text-[10px] text-gray-400 flex items-center justify-between pt-1 border-t border-gray-100 dark:border-gray-800/60">
-                      <span>By: {item.changed_by}</span>
-                      <span>{item.application_id || 'System'}</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* SC-03: Package Occurrence Drawer */}
-      {selectedPackageForDrawer && createPortal(
-        <div className="fixed inset-0 z-[9999] w-screen h-screen flex justify-end bg-black/60 animate-fadeIn">
-          <div className="absolute inset-0 cursor-pointer" onClick={() => setSelectedPackageForDrawer(null)} />
-          <div className="relative w-full max-w-2xl bg-white dark:bg-[#0f172a] shadow-2xl h-full flex flex-col border-l border-gray-200 dark:border-gray-800 z-10 animate-in slide-in-from-right duration-200">
-            {/* Header */}
-            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-                  <Layers className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-lg font-bold font-mono text-gray-900 dark:text-white">
-                      {selectedPackageForDrawer}
-                    </span>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                      Occurrence Details
-                    </span>
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Cross-application usage distribution across all software inventories and scans
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSelectedPackageForDrawer(null)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                title="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Summary Metrics */}
-            <div className="p-4 border-b border-gray-200 dark:border-gray-800 grid grid-cols-3 gap-3 bg-white dark:bg-[#111827]">
-              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-0.5">
-                  Total Instances
-                </span>
-                <span className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                  {loadingDrawer ? '...' : (drawerData?.occurrence_count ?? 0)}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-0.5">
-                  Applications
-                </span>
-                <span className="text-xl font-bold font-mono text-gray-900 dark:text-white">
-                  {loadingDrawer ? '...' : (drawerData?.applications_count ?? 0)}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-0.5">
-                  Modules
-                </span>
-                <span className="text-xl font-bold font-mono text-gray-900 dark:text-white">
-                  {loadingDrawer ? '...' : (drawerData?.modules_count ?? 0)}
-                </span>
-              </div>
-            </div>
-
-            {/* Filter Toolbar */}
-            <div className="p-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50/40 dark:bg-gray-900/20 flex items-center justify-between gap-3">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                <input
-                  type="text"
-                  value={drawerFilter}
-                  onChange={(e) => setDrawerFilter(e.target.value)}
-                  placeholder="Filter by application, module, version, manifest path..."
-                  className="w-full text-xs pl-9 pr-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-              <span className="text-xs text-gray-500 whitespace-nowrap">
-                {filteredOccurrenceUsages.length} of {drawerData?.usages?.length ?? 0} usages
-              </span>
-            </div>
-
-            {/* Drawer Table Scroll Area */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {loadingDrawer ? (
-                <div className="py-16 text-center text-gray-500 space-y-3">
-                  <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
-                  <p className="text-xs font-medium">Querying package occurrences across inventories...</p>
-                </div>
-              ) : filteredOccurrenceUsages.length === 0 ? (
-                <div className="py-16 text-center text-gray-400 space-y-2">
-                  <p className="text-sm font-semibold">No occurrence records found</p>
-                  <p className="text-xs text-gray-500">
-                    No matching application modules found for the filter or this package.
-                  </p>
-                </div>
-              ) : (
-                <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden shadow-2xs">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-gray-50 dark:bg-gray-800 text-[10px] font-bold text-gray-400 uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
-                      <tr>
-                        <th className="p-3">Application</th>
-                        <th className="p-3">Module</th>
-                        <th className="p-3">Version</th>
-                        <th className="p-3">Scope / Type</th>
-                        <th className="p-3">Manifest Location</th>
-                        <th className="p-3">Detection</th>
-                        <th className="p-3">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {filteredOccurrenceUsages.map((u, i) => (
-                        <tr key={`${u.application_id}-${u.module_id}-${i}`} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/40">
-                          <td className="p-3">
-                            <span className="font-semibold text-gray-900 dark:text-white block">
-                              {u.application_name || u.application_id || 'Unknown'}
-                            </span>
-                            {u.branch && (
-                              <span className="text-[10px] text-gray-400 flex items-center gap-1 mt-0.5">
-                                <GitBranch className="w-3 h-3" /> {u.branch}
-                              </span>
-                            )}
-                          </td>
-                          <td className="p-3 font-mono text-gray-700 dark:text-gray-300">
-                            {u.module_name || u.module_id || '-'}
-                          </td>
-                          <td className="p-3 font-mono font-semibold text-indigo-600 dark:text-indigo-400">
-                            {u.version || '-'}
-                          </td>
-                          <td className="p-3">
-                            <div className="flex flex-col gap-1 items-start">
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
-                                {u.direct_dependency ? 'Direct' : 'Transitive'}
-                              </span>
-                              <span className="text-[10px] text-gray-500 uppercase font-mono">
-                                {u.scope || 'runtime'}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="p-3 font-mono text-gray-600 dark:text-gray-400 text-[11px]">
-                            <div className="flex items-center gap-1.5" title={u.package_location || 'manifest'}>
-                              <FileCode className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                              <span className="truncate max-w-[140px]">{u.package_location || 'manifest'}</span>
-                            </div>
-                          </td>
-                          <td className="p-3 font-mono text-[10px] text-gray-500 uppercase">
-                            {u.detection_method || 'cyclonedx'}
-                          </td>
-                          <td className="p-3">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
-                              u.status?.toLowerCase() === 'removed'
-                                ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-900'
-                                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                            }`}>
-                              {u.status || 'Active'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <PackageOccurrencesDrawer
+        selectedPackage={selectedPackageForDrawer}
+        onClose={() => setSelectedPackageForDrawer(null)}
+        loadingDrawer={loadingDrawer}
+        drawerData={drawerData}
+        drawerFilter={drawerFilter}
+        onFilterChange={setDrawerFilter}
+        filteredUsages={filteredOccurrenceUsages}
+      />
 
       {/* Upload File Pop-up Modal */}
       <UploadInventoryModal
