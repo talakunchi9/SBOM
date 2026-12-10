@@ -792,7 +792,7 @@ export const Remediation: React.FC = () => {
             >
               <div>
                 <label className="block font-semibold mb-1 text-gray-700 dark:text-gray-300">
-                  Target Project *
+                  Target Application *
                 </label>
                 <select
                   value={newProj}

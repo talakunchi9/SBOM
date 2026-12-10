@@ -248,8 +248,15 @@ export const Vulnerabilities: React.FC = () => {
         if (p.id) set.add(p.id.toLowerCase().trim());
       }
     });
+    (scansHistory || []).forEach((s) => {
+      if (s.isBulkAggregate) return;
+      const status = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (s.targetProject) set.add(s.targetProject.toLowerCase().trim());
+      }
+    });
     return set;
-  }, [projects]);
+  }, [projects, scansHistory]);
 
   // Scoped vulnerabilities based on selected single scan, microservice, or project
   const projectScopedVulns = useMemo(() => {

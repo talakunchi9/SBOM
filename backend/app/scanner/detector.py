@@ -71,10 +71,33 @@ class Detected:
 
 
 @dataclass
+class SourceFile:
+    path: Path
+    rel: str
+    ecosystem: str
+    ext: str
+
+
+@dataclass
 class Notes:
     skipped_oversized: int = 0
     unreadable: int = 0
     truncated: bool = False
+    skipped_source_files: int = 0
+    source_truncated: bool = False
+
+
+SOURCE_EXT_ECOSYSTEM = {
+    ".py": "pypi",
+    ".js": "npm",
+    ".jsx": "npm",
+    ".mjs": "npm",
+    ".cjs": "npm",
+    ".ts": "npm",
+    ".tsx": "npm",
+    ".go": "go",
+    ".java": "maven",
+}
 
 
 def match_file(base: str) -> tuple[str, str, int] | None:
@@ -97,17 +120,25 @@ def match_file(base: str) -> tuple[str, str, int] | None:
     return None
 
 
-def detect(root: str | Path, scan_installed: bool = False, max_depth: int = 30) -> tuple[list[Detected], Notes]:
+def detect_with_sources(
+    root: str | Path,
+    scan_installed: bool = False,
+    max_depth: int = 30,
+) -> tuple[list[Detected], list[SourceFile], Notes]:
+    """Single-pass walk returning recognized manifests and supported source files."""
     notes = Notes()
     if not root:
-        return [], notes
+        return [], [], notes
     root_path = Path(root)
     if not root_path.is_dir():
         notes.unreadable += 1
-        return [], notes
+        return [], [], notes
     max_bytes = int(os.environ.get("BOM_MAX_MANIFEST_BYTES") or 64 * 1024 * 1024)
     max_units = int(os.environ.get("BOM_MAX_SCAN_UNITS") or 20000)
+    max_source_bytes = int(os.environ.get("BOM_MAX_SOURCE_BYTES") or 2 * 1024 * 1024)
+    max_source_files = int(os.environ.get("BOM_MAX_SOURCE_FILES") or 5000)
     out: list[Detected] = []
+    sources: list[SourceFile] = []
 
     def walk(directory: Path, depth: int) -> None:
         if len(out) >= max_units:
@@ -137,17 +168,36 @@ def detect(root: str | Path, scan_installed: bool = False, max_depth: int = 30) 
                     walk(entry, depth + 1)
                     continue
                 matched = match_file(name)
-                if not matched:
+                if matched:
+                    size = entry.stat().st_size
+                    if size > max_bytes:
+                        notes.skipped_oversized += 1
+                        continue
+                    rel = entry.relative_to(root_path).as_posix()
+                    kind, eco, priority = matched
+                    out.append(Detected(kind, entry, rel, eco, priority))
                     continue
-                size = entry.stat().st_size
-                if size > max_bytes:
-                    notes.skipped_oversized += 1
-                    continue
-                rel = entry.relative_to(root_path).as_posix()
-                kind, eco, priority = matched
-                out.append(Detected(kind, entry, rel, eco, priority))
+
+                ext = entry.suffix.lower()
+                src_eco = SOURCE_EXT_ECOSYSTEM.get(ext)
+                if src_eco:
+                    if len(sources) >= max_source_files:
+                        notes.source_truncated = True
+                        notes.skipped_source_files += 1
+                        continue
+                    size = entry.stat().st_size
+                    if size > max_source_bytes:
+                        notes.skipped_source_files += 1
+                        continue
+                    rel = entry.relative_to(root_path).as_posix()
+                    sources.append(SourceFile(entry, rel, src_eco, ext))
             except OSError:
                 notes.unreadable += 1
 
     walk(root_path, 0)
-    return out, notes
+    return out, sources, notes
+
+
+def detect(root: str | Path, scan_installed: bool = False, max_depth: int = 30) -> tuple[list[Detected], Notes]:
+    manifests, _sources, notes = detect_with_sources(root, scan_installed=scan_installed, max_depth=max_depth)
+    return manifests, notes

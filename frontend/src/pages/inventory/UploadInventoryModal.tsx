@@ -18,6 +18,8 @@ import {
 } from '../scans/localFolder';
 import type { Ecosystem, LicenseType, Severity, SBOMComponent } from '../../types';
 import { parseUploadedSbom } from './parseUploadedSbom';
+import { ProjectApplicationSelect } from '../../components/common/ProjectApplicationSelect';
+import type { CatalogRecord } from '../../api/client';
 
 export interface UploadInventoryModalProps {
   isOpen: boolean;
@@ -109,8 +111,14 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
 }) => {
   const { addToast, projects, addComponent, addComponents } = useAppState();
 
-  const [projectName, setProjectName] = useState(initialProject || projects[0]?.name || 'payments-api');
-  const [projectApplication, setProjectApplication] = useState(initialApplication || 'backend-api');
+  const [selectedProject, setSelectedProject] = useState<CatalogRecord | null>(
+    initialProject ? { id: initialProject, name: initialProject } as CatalogRecord : null,
+  );
+  const [selectedApplication, setSelectedApplication] = useState<CatalogRecord | null>(
+    initialApplication ? { id: initialApplication, name: initialApplication } as CatalogRecord : null,
+  );
+  const projectName = selectedProject?.name || initialProject || '';
+  const projectApplication = selectedApplication?.name || initialApplication || '';
   const [environment, setEnvironment] = useState('Production');
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -324,8 +332,8 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
     if (!projectName || !projectName.trim()) {
       addToast({
         type: 'warning',
-        title: 'Project Name Required',
-        message: 'Please specify the Project Name before uploading.',
+        title: 'Application Name Required',
+        message: 'Please specify the Application Name before uploading.',
       });
       return;
     }
@@ -333,8 +341,8 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
     if (!projectApplication || !projectApplication.trim()) {
       addToast({
         type: 'warning',
-        title: 'Application Required',
-        message: 'Please specify the Application / Service name before uploading.',
+        title: 'Module Required',
+        message: 'Please specify the Module / Service name before uploading.',
       });
       return;
     }
@@ -581,8 +589,8 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
               const pkgName = pick(row, 'package name') || compName;
               const version = pick(row, 'version') || '1.0.0';
 
-              const rowProject = pick(row, 'project name') || targetProj;
-              const rowApp = pick(row, 'project application') || targetApp;
+              const rowProject = pick(row, 'application name', 'project name') || targetProj;
+              const rowApp = pick(row, 'module', 'module name', 'project application') || targetApp;
 
               const ecoRaw = stripNote(pick(row, 'ecosystem')) || 'npm';
               const eco = ecoRaw as Ecosystem;
@@ -724,11 +732,10 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('files')}
-            className={`pb-3 text-sm font-bold transition-all relative cursor-pointer ${
-              activeTab === 'files'
-                ? 'text-blue-600 dark:text-blue-400'
-                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
-            }`}
+            className={`pb-3 text-sm font-bold transition-all relative cursor-pointer ${activeTab === 'files'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+              }`}
           >
             Upload Files
             {activeTab === 'files' && (
@@ -738,11 +745,10 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('folder')}
-            className={`pb-3 text-sm font-bold transition-all relative cursor-pointer ${
-              activeTab === 'folder'
-                ? 'text-blue-600 dark:text-blue-400'
-                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
-            }`}
+            className={`pb-3 text-sm font-bold transition-all relative cursor-pointer ${activeTab === 'folder'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+              }`}
           >
             Import Folder
             {activeTab === 'folder' && (
@@ -753,34 +759,23 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
 
         {/* Modal Body Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-          {/* Project & Application Inputs (Mandatory Fields) */}
+          {/* Application & Module Dropdowns (Mandatory Fields) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50/70 dark:bg-gray-800/40 p-3.5 rounded-xl border border-gray-200/80 dark:border-gray-700/80 text-xs">
-            <div>
-              <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-tight mb-1">
-                Project Name <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="e.g. payments-api, core-banking"
-                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-tight mb-1">
-                Project Application / Service <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                value={projectApplication}
-                onChange={(e) => setProjectApplication(e.target.value)}
-                placeholder="e.g. backend-api, auth-service"
-                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs"
-              />
-            </div>
+            <ProjectApplicationSelect
+              variant="form"
+              required
+              allowCreate={true}
+              freeform={true}
+              projectLabel="Application Name"
+              applicationLabel="Module / Service"
+              projectHint="Select an existing application or type a new one."
+              applicationHint="Select a module or type a new one."
+              value={{ project: selectedProject, application: selectedApplication }}
+              onChange={({ project, application }) => {
+                setSelectedProject(project);
+                setSelectedApplication(application);
+              }}
+            />
           </div>
 
           {/* Upload Dropzone Area */}

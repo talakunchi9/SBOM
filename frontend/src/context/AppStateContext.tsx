@@ -174,7 +174,7 @@ interface AppStateContextType {
   removeToast: (id: string) => void;
   
   exportSBOM: (format: 'spdx' | 'cyclonedx' | 'csv' | 'json', scanId?: string) => void;
-  updateApplicationLifecycle: (appName: string, status: 'Active' | 'Decommissioned' | 'Inactive') => Promise<void>;
+  updateApplicationLifecycle: (appName: string, status: 'Active' | 'Decommissioned' | 'Inactive', bulkId?: string) => Promise<void>;
   refreshAppState: (scopes?: ('projects' | 'inventory' | 'scans' | 'triage')[]) => Promise<void>;
   showDecommissioned: boolean;
   setShowDecommissioned: React.Dispatch<React.SetStateAction<boolean>>;
@@ -414,12 +414,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return totals ? { ...job, ...totals } : job;
         });
         const bulkIds = [...new Set(jobs.map((job) => job.bulkId).filter((id): id is string => Boolean(id)))];
-        const aggregates: ScanJob[] = [];
-        for (const bulkId of bulkIds) {
-          try {
-            aggregates.push(api.mapBulkAggregate(await api.getBulkScan(bulkId)));
-          } catch {}
-        }
+        const settledAggregates = await Promise.all(
+          bulkIds.map(async (bulkId) => {
+            try {
+              return api.mapBulkAggregate(await api.getBulkScan(bulkId));
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const aggregates = settledAggregates.filter((item): item is ScanJob => item !== null);
         const history = [...aggregates, ...jobs];
         for (const job of history) {
           if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
@@ -835,13 +839,19 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             );
           }
         } catch {}
-        void refreshAppState(['projects', 'inventory']);
+        if (!job.bulkId) {
+          void refreshAppState(['projects', 'inventory']);
+        }
       } catch {
         loadedResults.current.delete(job.id);
       }
     };
 
+    let inFlight = false;
     const tick = async () => {
+      if (inFlight || stopped || (typeof document !== 'undefined' && document.hidden)) return;
+      inFlight = true;
+      try {
       await Promise.all(ids.map(async (id) => {
         const current = historyRef.current.find((item) => item.id === id);
         if (!current || stopped) return;
@@ -898,6 +908,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             } else if (aggregate.status === 'completed') {
               const failed = (aggregate.bulkItems || []).filter((item) => item.status === 'FAILED' || item.status === 'DEAD_LETTER').length;
               const completed = (aggregate.bulkItems || []).filter((item) => item.status === 'COMPLETED').length;
+              void refreshAppState(['projects', 'inventory']);
               announce(
                 aggregate,
                 failed ? `${completed} completed, ${failed} failed.` : `${completed} completed.`,
@@ -927,10 +938,13 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (stopped) return;
       const stillOpen = historyRef.current.some((scan) => scan.status === 'queued' || scan.status === 'running' || scan.status === 'analyzing');
       setSystemStatus((prev) => ({ ...prev, scans: stillOpen ? 'running' : 'idle' }));
+      } finally {
+        inFlight = false;
+      }
     };
 
     void tick();
-    const timer = window.setInterval(() => { void tick(); }, 1500);
+    const timer = window.setInterval(() => { void tick(); }, 4000);
     return () => {
       stopped = true;
       window.clearInterval(timer);
@@ -1127,8 +1141,38 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const updateApplicationLifecycle = async (appName: string, status: 'Active' | 'Decommissioned' | 'Inactive') => {
+  const updateApplicationLifecycle = async (
+    appName: string,
+    status: 'Active' | 'Decommissioned' | 'Inactive',
+    bulkId?: string,
+  ) => {
     try {
+      if (bulkId) {
+        const resp = await api.updateBulkLifecycleStatus(bulkId, status);
+        const newStatus = resp?.lifecycle_status || status;
+        const appSet = new Set((resp?.applications || []).map((a) => a.toLowerCase().trim()));
+        setScansHistory((prev) =>
+          prev.map((s) =>
+            s.bulkId === bulkId || appSet.has((s.targetProject || '').toLowerCase().trim())
+              ? { ...s, lifecycleStatus: newStatus }
+              : s
+          )
+        );
+        setProjects((prev) =>
+          prev.map((p) =>
+            appSet.has(p.name.toLowerCase().trim()) || appSet.has(p.id.toLowerCase().trim())
+              ? { ...p, lifecycleStatus: newStatus }
+              : p
+          )
+        );
+        await refreshAppState(['projects', 'scans', 'inventory', 'triage']);
+        addToast({
+          type: 'success',
+          title: 'Lifecycle Status Updated',
+          message: `Bulk scan "${appName}" applications marked as ${newStatus}.`,
+        });
+        return;
+      }
       const resp = await api.updateApplicationLifecycleStatus(appName, status);
       const newStatus = resp?.lifecycle_status || status;
       const targetLower = appName.toLowerCase().trim();

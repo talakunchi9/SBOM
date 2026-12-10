@@ -1,59 +1,88 @@
-"""Bulk scan row rules: duplicate projects are skipped, invalid rows do not stop the file."""
+"""Bulk scan hierarchy (Application -> Module), naming, and optional repository_url tests."""
 
+import io
+
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+from app.main import create_app
 from app.sources.workspace import parse_bulk
 
-HEADER = "project_name,application_name,version,repository_url,branch,authentication_reference,scan_type\n"
+HEADER = "application_name,module_name,version,repository_url,branch,authentication_reference,scan_type\n"
 
 
 def _parse(body: str):
-    return parse_bulk("projects.csv", (HEADER + body).encode(), 1024 * 1024)
+    return parse_bulk("Bulk Scan 35.csv", (HEADER + body).encode(), 1024 * 1024)
 
 
-def test_first_project_is_kept_and_duplicate_is_reported():
+def test_first_module_is_kept_and_duplicate_is_reported():
     rows, errors = _parse(
-        "Express,express,1.0,https://github.com/expressjs/express,master,,GITHUB\n"
-        "Express again,express,2.0,https://github.com/ExpressJS/express.git,master,,GITHUB\n"
-        "Flask,flask,3.0,https://github.com/pallets/flask,main,,GITHUB\n"
+        "WorkforceEdge,Backend,1.0.0,https://github.com/expressjs/express,master,,GITHUB\n"
+        "WorkforceEdge,Backend,2.0.0,https://github.com/ExpressJS/express.git,master,,GITHUB\n"
+        "WorkforceEdge,Frontend,1.0.0,https://github.com/vitejs/vite,main,,GITHUB\n"
     )
-    assert [row["project_name"] for row in rows] == ["Express", "Express again", "Flask"]
+    assert [row["application_name"] for row in rows] == ["WorkforceEdge", "WorkforceEdge", "WorkforceEdge"]
+    assert [row["module_name"] for row in rows] == ["Backend", "Backend", "Frontend"]
     assert rows[0]["repository_url"] == "https://github.com/expressjs/express"
     assert [err["code"] for err in errors] == ["DUPLICATE_PROJECT"]
     assert errors[0]["row"] == 3
     assert "row 2" in errors[0]["message"]
 
 
-def test_same_name_with_a_different_branch_is_not_a_duplicate():
+def test_same_module_with_different_branch_is_not_a_duplicate():
     _rows, errors = _parse(
-        "Api,api,1.0,https://github.com/acme/api,main,,GITHUB\n"
-        "Api,api,1.0,https://github.com/acme/api,release,,GITHUB\n"
+        "WorkforceEdge,Backend,1.0.0,https://github.com/acme/api,main,,GITHUB\n"
+        "WorkforceEdge,Backend,1.0.0,https://github.com/acme/api,release,,GITHUB\n"
     )
     assert errors == []
 
 
-def test_invalid_row_does_not_consume_the_project_or_reject_the_file():
+def test_invalid_row_does_not_reject_the_file():
     rows, errors = _parse(
-        ",,1.0,not-a-url,, ,LOCAL\n"
+        ",,,not-a-url,, ,LOCAL\n"
         "\n"
-        "Api,api,1.0,https://github.com/acme/api,main,,GITHUB\n"
+        "Omniviah,Backend API,1.0.0,https://github.com/acme/api,main,,GITHUB\n"
     )
     assert len(rows) == 2
     assert {err["code"] for err in errors} == {
-        "MISSING_PROJECT_NAME",
         "MISSING_APPLICATION_NAME",
+        "MISSING_MODULE_NAME",
+        "MISSING_VERSION",
         "INVALID_GITHUB_URL",
         "UNSUPPORTED_SCAN_TYPE",
     }
     assert all(err["row"] == 2 for err in errors)
-    assert rows[1]["project_name"] == "Api"
+    assert any("Row 2:" in err["message"] for err in errors if err["code"] == "INVALID_GITHUB_URL")
+    assert rows[1]["application_name"] == "Omniviah"
+    assert rows[1]["module_name"] == "Backend API"
 
 
-def test_missing_column_rejects_the_file():
+def test_missing_required_column_rejects_and_no_project_name_required():
     try:
-        parse_bulk("projects.csv", b"name,repository_url\nApi,https://github.com/acme/api\n", 1024)
+        parse_bulk("bulk.csv", b"application_name,repository_url\nApp,https://github.com/acme/api\n", 1024)
     except ValueError as exc:
-        assert "project_name" in str(exc)
+        assert "module_name" in str(exc)
     else:
         raise AssertionError("expected missing column")
+
+
+def test_optional_repository_url_missing_column_or_empty_is_accepted():
+    # Without repository_url column
+    csv_no_col = "application_name,module_name,version\nWorkforceEdge,Backend,1.0.0\nWorkforceEdge,Frontend,1.0.0\n"
+    rows, errors = parse_bulk("apps.csv", csv_no_col.encode(), 1024 * 1024)
+    assert errors == []
+    assert len(rows) == 2
+    assert rows[0]["repository_url"] == ""
+    assert rows[1]["module_name"] == "Frontend"
+
+    # Mixed empty and valid repository_url
+    rows2, errors2 = _parse(
+        "WorkforceEdge,Backend,1.0.0,https://github.com/expressjs/express,main,,GITHUB\n"
+        "WorkforceEdge,Admin Panel,1.0.0,,,,\n"
+    )
+    assert errors2 == []
+    assert rows2[0]["repository_url"] == "https://github.com/expressjs/express"
+    assert rows2[1]["repository_url"] == ""
 
 
 def test_empty_bulk_file_rejects():
@@ -74,32 +103,95 @@ def test_empty_spreadsheet_no_data_rows_rejects():
         raise AssertionError("expected empty file error")
 
 
-def test_xlsx_bulk_file_parses():
-    import io
-    from openpyxl import Workbook
-
+def test_xlsx_bulk_file_parses_and_api_groups_application_modules():
+    import uuid
+    tag = uuid.uuid4().hex[:8]
     wb = Workbook()
     ws = wb.active
-    ws.append(["project_name", "application_name", "version", "repository_url", "branch", "authentication_reference", "scan_type"])
-    ws.append(["Express", "express", "4.21.2", "https://github.com/expressjs/express", "master", "", "GITHUB"])
-    ws.append(["Flask", "flask", "3.1.0", "https://github.com/pallets/flask", "main", "", "GITHUB"])
+    ws.append(["application_name", "module_name", "version", "repository_url", "branch"])
+    ws.append(["WorkforceEdge", "Backend", "1.0.0", f"https://github.com/example/wf-backend-{tag}", "master"])
+    ws.append(["WorkforceEdge", "Frontend", "1.0.0", f"https://github.com/example/wf-frontend-{tag}", "main"])
+    ws.append(["WorkforceEdge", "Admin Panel", "1.0.0", "", ""])
+    ws.append(["Omniviah", "Backend API", "1.0.0", f"https://github.com/example/omni-api-{tag}", "main"])
+    ws.append(["Omniviah", "Web Frontend", "1.0.0", "", ""])
     buf = io.BytesIO()
     wb.save(buf)
 
-    rows, errors = parse_bulk("projects.xlsx", buf.getvalue(), 1024 * 1024)
-    assert len(rows) == 2
-    assert errors == []
-    assert rows[0]["project_name"] == "Express"
-    assert rows[0]["repository_url"] == "https://github.com/expressjs/express"
-    assert rows[1]["project_name"] == "Flask"
+    app = create_app()
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/scans/bulk",
+        files={
+            "file": (
+                "Bulk Scan 35.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert resp.status_code == 202
+    data = resp.json()["data"]
+    assert data["bulk_name"] == "Bulk Scan 35"
+    assert data["project_id"] == "Bulk Scan 35"
+    assert data["filename"] == "Bulk Scan 35.xlsx"
+    assert data["total_rows"] == 5
+    assert data["queued_rows"] == 3
+    assert data["registered_rows"] == 2
+    assert data["invalid_rows"] == 0
+    assert data["validation_errors"] is None
+
+    db = app.state.db
+    apps = db.execute("SELECT id, name FROM projects WHERE name IN ('WorkforceEdge', 'Omniviah')").fetchall()
+    assert {r["name"] for r in apps} == {"WorkforceEdge", "Omniviah"}
+    assert len(apps) == 2
+
+    mods = db.execute(
+        "SELECT project_id AS app_name, application_name AS mod_name, scan_status "
+        "FROM scans WHERE bulk_scan_id = ?",
+        (data["id"],),
+    ).fetchall()
+    pairs = {(r["app_name"], r["mod_name"]) for r in mods}
+    assert pairs == {
+        ("WorkforceEdge", "Backend"),
+        ("WorkforceEdge", "Frontend"),
+        ("WorkforceEdge", "Admin Panel"),
+        ("Omniviah", "Backend API"),
+        ("Omniviah", "Web Frontend"),
+    }
+    statuses = {(r["app_name"], r["mod_name"]): r["scan_status"] for r in mods}
+    assert statuses[("WorkforceEdge", "Backend")] in ("PENDING", "QUEUED")
+    assert statuses[("WorkforceEdge", "Admin Panel")] == "REGISTERED"
+    assert statuses[("Omniviah", "Web Frontend")] == "REGISTERED"
+
+    # Verify get_bulk keeps Bulk Scan 35 group name & application/module fields
+    agg = client.get(f"/api/v1/bulk-scans/{data['id']}").json()["data"]
+    assert agg["bulk_name"] == "Bulk Scan 35"
+    assert agg["project_id"] == "Bulk Scan 35"
+    assert agg["lifecycle_status"] == "Active"
+    assert len(agg["items"]) == 5
+
+    # Verify decommission & reactivate via bulk lifecycle endpoint
+    decom = client.patch(
+        f"/api/v1/bulk-scans/{data['id']}/lifecycle-status",
+        json={"lifecycle_status": "Decommissioned"},
+    )
+    assert decom.status_code == 200
+    assert decom.json()["data"]["lifecycle_status"] == "Decommissioned"
+    agg_decom = client.get(f"/api/v1/bulk-scans/{data['id']}").json()["data"]
+    assert agg_decom["lifecycle_status"] == "Decommissioned"
+
+    reactivate = client.patch(
+        f"/api/v1/bulk-scans/{data['id']}/lifecycle-status",
+        json={"lifecycle_status": "Active"},
+    )
+    assert reactivate.status_code == 200
+    assert client.get(f"/api/v1/bulk-scans/{data['id']}").json()["data"]["lifecycle_status"] == "Active"
 
 
 def test_xls_bulk_file_parses():
-    # An xls file can be an html table, csv, or openpyxl/xlrd content
-    # Test CSV content saved as .xls
-    content = HEADER + "Express,express,4.21.2,https://github.com/expressjs/express,master,,GITHUB\n"
-    rows, errors = parse_bulk("projects.xls", content.encode(), 1024 * 1024)
+    content = HEADER + "WorkforceEdge,Backend,1.0.0,https://github.com/expressjs/express,master,,GITHUB\n"
+    rows, errors = parse_bulk("Bulk Scan 35.xls", content.encode(), 1024 * 1024)
     assert len(rows) == 1
     assert errors == []
-    assert rows[0]["project_name"] == "Express"
-
+    assert rows[0]["application_name"] == "WorkforceEdge"
+    assert rows[0]["module_name"] == "Backend"

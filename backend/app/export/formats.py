@@ -305,6 +305,11 @@ def _csv(snap: dict) -> bytes:
             "medium_count",
             "low_count",
             "risk_status",
+            "usage_status",
+            "declared_version",
+            "latest_version",
+            "version_source",
+            "version_confidence",
         ]
     )
     raw_meta = snap.get("raw_metadata") or {}
@@ -346,7 +351,7 @@ def _csv(snap: dict) -> bytes:
                 _stamp(snap.get("generated_at")),
                 snap.get("scan_status") or "COMPLETED",
                 comp.get("name") or "",
-                comp.get("version") or "",
+                comp.get("version") or "Unknown",
                 comp.get("ecosystem") or "",
                 comp.get("purl") or "",
                 comp.get("license") or "",
@@ -361,6 +366,11 @@ def _csv(snap: dict) -> bytes:
                 med,
                 low,
                 risk_status,
+                comp.get("usage_status") or "UNKNOWN",
+                comp.get("declared_version") or "",
+                comp.get("latest_version") or "",
+                comp.get("version_source") or "UNKNOWN",
+                comp.get("version_confidence") or "UNKNOWN",
             ]
         )
     return buf.getvalue().encode()

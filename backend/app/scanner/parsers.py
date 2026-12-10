@@ -175,18 +175,8 @@ def parse_package_json(raw: bytes, rel: str) -> dict:
     add(data.get("peerDependencies"), "peer")
     root_name = data.get("name") if isinstance(data.get("name"), str) else ""
     root_version = data.get("version") if isinstance(data.get("version"), str) else ""
-    if root_name and _literal_version(root_version):
-        res["components"].append(
-            _comp(
-                name=root_name,
-                version=root_version,
-                ecosystem="npm",
-                package_manager="npm",
-                purl=purl_npm(root_name, root_version),
-                direct=True,
-                source_manifest=rel,
-            )
-        )
+    if root_name:
+        res["root_package"] = {"name": root_name, "version": root_version, "ecosystem": "npm"}
     return res
 
 
@@ -453,18 +443,8 @@ def parse_pyproject(raw: bytes, rel: str) -> dict:
     project = data.get("project") or {}
     root_name = project.get("name") if isinstance(project.get("name"), str) else ""
     root_version = project.get("version") if isinstance(project.get("version"), str) else ""
-    if root_name and _literal_version(root_version):
-        res["components"].append(
-            _comp(
-                name=root_name,
-                version=root_version,
-                ecosystem="pypi",
-                package_manager="pip",
-                purl=f"pkg:pypi/{root_name.lower()}@{root_version}",
-                direct=True,
-                source_manifest=rel,
-            )
-        )
+    if root_name:
+        res["root_package"] = {"name": root_name, "version": root_version, "ecosystem": "pypi"}
     for dep in project.get("dependencies") or []:
         if not isinstance(dep, str):
             continue
@@ -483,18 +463,8 @@ def parse_pyproject(raw: bytes, rel: str) -> dict:
     poetry = ((data.get("tool") or {}).get("poetry") or {})
     poetry_name = poetry.get("name") if isinstance(poetry.get("name"), str) else ""
     poetry_version = poetry.get("version") if isinstance(poetry.get("version"), str) else ""
-    if poetry_name and _literal_version(poetry_version) and not root_name:
-        res["components"].append(
-            _comp(
-                name=poetry_name,
-                version=poetry_version,
-                ecosystem="pypi",
-                package_manager="poetry",
-                purl=f"pkg:pypi/{poetry_name.lower()}@{poetry_version}",
-                direct=True,
-                source_manifest=rel,
-            )
-        )
+    if poetry_name and not root_name:
+        res["root_package"] = {"name": poetry_name, "version": poetry_version, "ecosystem": "pypi"}
     for name, value in (poetry.get("dependencies") or {}).items():
         if name == "python":
             continue
@@ -833,18 +803,8 @@ def parse_cargo_toml(raw: bytes, rel: str) -> dict:
     pkg = data.get("package") or {}
     root_name = pkg.get("name") if isinstance(pkg.get("name"), str) else ""
     root_version = pkg.get("version") if isinstance(pkg.get("version"), str) else ""
-    if root_name and _literal_version(root_version):
-        res["components"].append(
-            _comp(
-                name=root_name,
-                version=root_version,
-                ecosystem="cargo",
-                package_manager="cargo",
-                purl=f"pkg:cargo/{root_name}@{root_version}",
-                direct=True,
-                source_manifest=rel,
-            )
-        )
+    if root_name:
+        res["root_package"] = {"name": root_name, "version": root_version, "ecosystem": "cargo"}
 
     def emit(deps, scope: str) -> None:
         for name, value in (deps or {}).items():
@@ -995,18 +955,8 @@ def parse_composer_json(raw: bytes, rel: str) -> dict:
     emit(data.get("require-dev"), "dev")
     root_name = data.get("name") if isinstance(data.get("name"), str) else ""
     root_version = data.get("version") if isinstance(data.get("version"), str) else ""
-    if root_name and _literal_version(root_version) and not root_name.startswith(("php", "ext-")):
-        res["components"].append(
-            _comp(
-                name=root_name,
-                version=root_version,
-                ecosystem="composer",
-                package_manager="composer",
-                purl=f"pkg:composer/{root_name}@{root_version}",
-                direct=True,
-                source_manifest=rel,
-            )
-        )
+    if root_name and not root_name.startswith(("php", "ext-")):
+        res["root_package"] = {"name": root_name, "version": root_version, "ecosystem": "composer"}
     return res
 
 

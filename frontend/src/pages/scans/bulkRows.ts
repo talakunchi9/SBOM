@@ -3,6 +3,8 @@ export type BulkRowStatus = 'ready' | 'duplicate' | 'invalid';
 export interface ClassifiedBulkRow {
   id: string;
   rowNumber: number;
+  applicationName: string;
+  moduleName: string;
   project: string;
   name: string;
   version: string;
@@ -18,7 +20,7 @@ export interface ClassifiedBulkFile {
   fileError: string;
 }
 
-const REQUIRED = ['project_name', 'application_name', 'version', 'repository_url'] as const;
+const REQUIRED = ['application_name', 'module_name', 'version'] as const;
 
 function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -95,7 +97,7 @@ export function classifyBulkCsv(text: string): ClassifiedBulkFile {
   if (missing.length > 0) {
     return {
       rows: [],
-      fileError: `Missing required column: ${missing[0]}. Use project_name, application_name, version, and repository_url.`,
+      fileError: `Missing required column: ${missing[0]}. Required columns: application_name, module_name, version (repository_url is optional).`,
     };
   }
   const col = (name: string) => header.indexOf(name);
@@ -104,30 +106,38 @@ export function classifyBulkCsv(text: string): ClassifiedBulkFile {
   table.slice(1).forEach((cells, offset) => {
     if (!cells.some((value) => value !== '')) return;
     const rowNumber = offset + 2;
-    const project = cells[col('project_name')] || '';
-    const name = cells[col('application_name')] || '';
+    const applicationName = cells[col('application_name')] || '';
+    const moduleName = cells[col('module_name')] || '';
     const version = cells[col('version')] || '';
-    const source = cells[col('repository_url')] || '';
+    const source = col('repository_url') >= 0 ? cells[col('repository_url')] || '' : '';
     const branch = col('branch') >= 0 ? cells[col('branch')] || '' : '';
-    const scanType = (col('scan_type') >= 0 ? cells[col('scan_type')] || '' : '').toUpperCase() || 'GITHUB';
+    const rawScanType = (col('scan_type') >= 0 ? cells[col('scan_type')] || '' : '').trim().toUpperCase();
+    const scanType = (!rawScanType || rawScanType === 'GIT' || rawScanType === 'REMOTE GIT' || rawScanType === 'REMOTE_GIT')
+      ? 'GITHUB'
+      : rawScanType;
     const problems: string[] = [];
-    if (!project) problems.push('project_name is required');
-    if (!name) problems.push('application_name is required');
+    if (!applicationName) problems.push('application_name is required');
+    if (!moduleName) problems.push('module_name is required');
+    if (!version) problems.push('version is required');
     const canonical = source ? canonicalGithub(source) : null;
-    if (!source) problems.push('repository_url is required');
-    else if (!canonical) problems.push('repository_url must be https://github.com/{owner}/{repo}');
-    if (scanType !== 'GITHUB') problems.push('only GITHUB is supported for bulk');
+    if (source && !canonical) problems.push('repository_url must be https://github.com/{owner}/{repo}');
+    if (source && scanType !== 'GITHUB') problems.push('only GITHUB is supported for bulk');
     let rowStatus: BulkRowStatus = 'ready';
-    let rowMessage = 'This row will be scanned.';
+    let rowMessage = source
+      ? 'This module will be scanned.'
+      : 'No repository URL — Application and Module will be registered without scanning.';
     if (problems.length > 0) {
       rowStatus = 'invalid';
       rowMessage = problems.join('. ');
-    } else if (canonical) {
-      const key = projectKey(canonical, branch);
+    } else {
+      const key = canonical
+        ? `${applicationName.toLowerCase()}|${moduleName.toLowerCase()}|${projectKey(canonical, branch)}`
+        : `${applicationName.toLowerCase()}|${moduleName.toLowerCase()}|${version.toLowerCase()}|no_repo`;
       const first = seen.get(key);
       if (first) {
         rowStatus = 'duplicate';
-        rowMessage = `Duplicate project of row ${first}. ${canonical} is already in this file, so this row will be skipped.`;
+        const desc = canonical || `${applicationName} / ${moduleName}`;
+        rowMessage = `Duplicate row of row ${first}. ${desc} is already in this file, so this row will be skipped.`;
       } else {
         seen.set(key, rowNumber);
       }
@@ -135,11 +145,13 @@ export function classifyBulkCsv(text: string): ClassifiedBulkFile {
     rows.push({
       id: String(rowNumber),
       rowNumber,
-      project: project || name || `row ${rowNumber}`,
-      name: name || project,
+      applicationName: applicationName || `row ${rowNumber}`,
+      moduleName: moduleName || applicationName,
+      project: applicationName || moduleName || `row ${rowNumber}`,
+      name: moduleName || applicationName,
       version: version || 'UNKNOWN',
       source: canonical || source,
-      branch: branch || 'default',
+      branch: branch || (source ? 'default' : '—'),
       ecosystem: 'detected',
       rowStatus,
       rowMessage,

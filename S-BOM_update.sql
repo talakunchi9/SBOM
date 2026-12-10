@@ -1,11 +1,11 @@
 -- ============================================================================
--- S-BOM Database Schema (Latest Production Schema - Baseline 010)
+-- S-BOM Database Schema (Latest Production Schema - Baseline 012)
 -- ============================================================================
 -- Project:        Software Bill of Materials (S-BOM) Management Platform
 -- File:           S-BOM_update.sql
 -- Compatibility:  PostgreSQL 14, 15, 16, 17, 18+
 -- Description:    Comprehensive, cleanly formatted single SQL file containing
---                 the complete and latest relational schema (migrations 001–010),
+--                 the complete and latest relational schema (migrations 001–012),
 --                 helper & trigger functions, table constraints, foreign key
 --                 relationships, performance & deduplication indexes,
 --                 documentation comments, and migration baseline.
@@ -21,11 +21,12 @@
 --   ├── credentials
 --   ├── scans
 --   │     └── sboms
---   │           └── sbom_components
+--   │           └── sbom_components (with two-way usage & version resolution)
 --   │                 └── findings
 --   │                       └── vulnerabilities
 --   ├── vulnerability_triage (Cross-scan triage & VEX overrides)
---   └── inventory_change_log (Audit log for inventory & vuln status changes)
+--   ├── inventory_change_log (Audit log for inventory & vuln status changes)
+--   └── audit_logs (Centralized append-only activity & CVE history log)
 --
 -- ============================================================================
 
@@ -50,6 +51,7 @@ SELECT pg_catalog.set_config('search_path', 'public', false);
 -- ----------------------------------------------------------------------------
 DROP VIEW IF EXISTS projects CASCADE;
 
+DROP TABLE IF EXISTS audit_logs CASCADE;
 DROP TABLE IF EXISTS inventory_change_log CASCADE;
 DROP TABLE IF EXISTS vulnerability_triage CASCADE;
 DROP TABLE IF EXISTS findings CASCADE;
@@ -378,6 +380,12 @@ CREATE TABLE sbom_components (
     classification        TEXT NOT NULL DEFAULT 'External',
     first_detected_at     TIMESTAMPTZ,
     last_detected_at      TIMESTAMPTZ,
+    usage_status          TEXT NOT NULL DEFAULT 'UNKNOWN',
+    usage_metadata        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    declared_version      TEXT NOT NULL DEFAULT '',
+    latest_version        TEXT NOT NULL DEFAULT '',
+    version_source        TEXT NOT NULL DEFAULT 'UNKNOWN',
+    version_confidence    TEXT NOT NULL DEFAULT 'UNKNOWN',
     CONSTRAINT sbom_components_id_sbom_id_key UNIQUE (id, sbom_id),
     CONSTRAINT sbom_components_dependency_depth_check CHECK (dependency_depth IS NULL OR dependency_depth >= 0),
     CONSTRAINT chk_sbom_components_confidence CHECK (confidence >= 0 AND confidence <= 100),
@@ -444,7 +452,30 @@ CREATE TABLE vulnerability_triage (
         UNIQUE (organization_id, vulnerability_key, project_name, application_name)
 );
 
--- Table 13: schema_migrations
+-- Table 13: audit_logs
+-- Centralized append-only audit log for application, scan, inventory, and CVE history events.
+CREATE TABLE audit_logs (
+    id                TEXT PRIMARY KEY,
+    organization_id   TEXT NOT NULL DEFAULT 'default',
+    event_type        TEXT NOT NULL,
+    entity_type       TEXT NOT NULL DEFAULT '',
+    entity_id         TEXT NOT NULL DEFAULT '',
+    application_id    TEXT NOT NULL DEFAULT '',
+    module_id         TEXT NOT NULL DEFAULT '',
+    application_name  TEXT NOT NULL DEFAULT '',
+    module_name       TEXT NOT NULL DEFAULT '',
+    scan_id           TEXT NOT NULL DEFAULT '',
+    actor             TEXT NOT NULL DEFAULT 'SYSTEM',
+    previous_status   TEXT NOT NULL DEFAULT '',
+    new_status        TEXT NOT NULL DEFAULT '',
+    summary           TEXT NOT NULL DEFAULT '',
+    reason            TEXT NOT NULL DEFAULT '',
+    source            TEXT NOT NULL DEFAULT 'System',
+    metadata          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Table 14: schema_migrations
 -- Database migration version history tracker.
 CREATE TABLE schema_migrations (
     version     TEXT PRIMARY KEY,
@@ -637,6 +668,9 @@ CREATE INDEX idx_sbom_components_sbom
 CREATE INDEX idx_sbom_components_name
     ON sbom_components USING btree (name, version);
 
+CREATE INDEX idx_sbom_components_usage_status
+    ON sbom_components USING btree (sbom_id, usage_status);
+
 CREATE UNIQUE INDEX uq_sbom_components_identity
     ON sbom_components USING btree (sbom_id, name, version, COALESCE(package_url, ''::text), COALESCE(source_manifest, ''::text));
 
@@ -650,6 +684,25 @@ CREATE INDEX idx_findings_status
 -- Vulnerability Triage
 CREATE INDEX idx_vulnerability_triage_lookup
     ON vulnerability_triage USING btree (organization_id, vulnerability_key);
+
+-- Audit Logs
+CREATE INDEX idx_audit_logs_org_created
+    ON audit_logs USING btree (organization_id, created_at DESC);
+
+CREATE INDEX idx_audit_logs_org_event
+    ON audit_logs USING btree (organization_id, event_type, created_at DESC);
+
+CREATE INDEX idx_audit_logs_org_entity
+    ON audit_logs USING btree (organization_id, entity_type, entity_id, created_at DESC);
+
+CREATE INDEX idx_audit_logs_org_app_mod
+    ON audit_logs USING btree (organization_id, application_name, module_name, created_at DESC);
+
+CREATE INDEX idx_audit_logs_org_actor
+    ON audit_logs USING btree (organization_id, actor, created_at DESC);
+
+CREATE INDEX idx_audit_logs_org_scan
+    ON audit_logs USING btree (organization_id, scan_id);
 
 
 -- ----------------------------------------------------------------------------
@@ -668,6 +721,7 @@ COMMENT ON TABLE sbom_components IS 'Package found in one SBOM, including NTIA c
 COMMENT ON TABLE vulnerabilities IS 'Canonical CVE or advisory. reference_urls lists its links.';
 COMMENT ON TABLE findings IS 'One vulnerability match for one package in one SBOM.';
 COMMENT ON TABLE vulnerability_triage IS 'Persistent triage overrides, VEX status, ticket IDs, and justifications across scans.';
+COMMENT ON TABLE audit_logs IS 'Centralized append-only audit log for application, scan, inventory, and CVE history events.';
 COMMENT ON TABLE schema_migrations IS 'Database migration version history tracker.';
 
 
@@ -675,7 +729,7 @@ COMMENT ON TABLE schema_migrations IS 'Database migration version history tracke
 -- 8. Migration Baseline Seed
 -- ----------------------------------------------------------------------------
 -- Pre-populates migration history so the application migration runner recognizes
--- that all current schema migrations (001 through 010) are already applied.
+-- that all current schema migrations (001 through 012) are already applied.
 INSERT INTO schema_migrations (version, applied_at) VALUES
     ('001_initial.up.sql', CURRENT_TIMESTAMP),
     ('002_security_scans_move.up.sql', CURRENT_TIMESTAMP),
@@ -685,7 +739,9 @@ INSERT INTO schema_migrations (version, applied_at) VALUES
     ('007_vulnerability_triage.up.sql', CURRENT_TIMESTAMP),
     ('008_scan_description.up.sql', CURRENT_TIMESTAMP),
     ('009_inventory_schema_and_table_renames.up.sql', CURRENT_TIMESTAMP),
-    ('010_baseline_improvements.up.sql', CURRENT_TIMESTAMP)
+    ('010_baseline_improvements.up.sql', CURRENT_TIMESTAMP),
+    ('011_audit_logs.up.sql', CURRENT_TIMESTAMP),
+    ('012_two_way_usage_and_version.up.sql', CURRENT_TIMESTAMP)
 ON CONFLICT (version) DO NOTHING;
 
 -- ----------------------------------------------------------------------------

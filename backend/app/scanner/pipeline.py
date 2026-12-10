@@ -6,8 +6,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .detector import detect
+from .detector import detect_with_sources
 from . import parsers
+from .source_analyzer import analyze_and_match_dependencies
+from .version_resolver import resolve_versions
 from app.vulnerabilities.provider import query_version
 
 SPDX_ALIASES = {
@@ -28,7 +30,7 @@ SPDX_ALIASES = {
 
 
 def scan_tree(root: str, scanner_version: str, scan_installed: bool = False) -> dict:
-    manifests, notes = detect(root, scan_installed=scan_installed)
+    manifests, source_files, notes = detect_with_sources(root, scan_installed=scan_installed)
     snap = {
         "id": str(uuid.uuid4()),
         "scanner_name": "sbom",
@@ -40,12 +42,16 @@ def scan_tree(root: str, scanner_version: str, scan_installed: bool = False) -> 
         "dependencies": [],
         "raw_metadata": {
             "manifests_detected": len(manifests),
+            "source_files_detected": len(source_files),
             "skipped_oversized": notes.skipped_oversized,
+            "skipped_source_files": notes.skipped_source_files,
             "unreadable_paths": notes.unreadable,
             "scan_truncated": notes.truncated,
-            "pipeline": ["crawl", "parse", "dedupe", "graph", "enrich", "compliance"],
+            "source_truncated": notes.source_truncated,
+            "pipeline": ["crawl", "parse", "dedupe", "graph", "source_analysis", "enrich", "compliance"],
         },
     }
+    root_packages: list[dict] = []
     for manifest in manifests:
         try:
             parsed = parsers.parse_manifest(manifest.kind, manifest.path, manifest.rel)
@@ -55,8 +61,30 @@ def scan_tree(root: str, scanner_version: str, scan_installed: bool = False) -> 
             continue
         snap["components"].extend(parsed.get("components") or [])
         snap["dependencies"].extend(parsed.get("dependencies") or [])
+        if parsed.get("root_package"):
+            root_packages.append(parsed["root_package"])
+    if root_packages:
+        snap["raw_metadata"]["root_packages"] = root_packages
     snap["components"], snap["dependencies"] = dedupe(snap["components"], snap["dependencies"])
     apply_graph(snap["components"], snap["dependencies"])
+    try:
+        snap["components"], usage_summary = analyze_and_match_dependencies(
+            root,
+            source_files,
+            snap["components"],
+            snap["dependencies"],
+            notes=notes,
+            root_packages=root_packages,
+        )
+        snap["raw_metadata"]["dependency_usage_summary"] = usage_summary
+    except Exception:
+        for comp in snap["components"]:
+            comp.setdefault("usage_status", "DECLARED")
+        snap["raw_metadata"]["dependency_usage_summary"] = {"coverage_status": "FAILED"}
+    try:
+        resolve_versions(snap["components"], root)
+    except Exception:
+        pass
     enrich_local(snap["components"], root)
     audit_compliance(snap["components"], snap["dependencies"], snap["scanner_name"], True)
     for comp in snap["components"]:

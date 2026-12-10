@@ -331,15 +331,13 @@ def _read_spreadsheet(filename: str, data: bytes) -> list[list[str]]:
 def parse_bulk(filename: str, data: bytes, max_bytes: int) -> tuple[list[dict], list[dict]]:
     """Split a bulk spreadsheet into data rows and row problems.
 
-    Blank rows are ignored. A row is invalid when a required field is missing,
-    the repository URL is not `https://github.com/{owner}/{repo}`, or scan_type
-    is not GITHUB. Those rows are returned with the valid ones so the caller
-    can record them, and they are not a project that will be scanned.
+    Required columns: application_name, module_name, version.
+    Optional columns: repository_url, branch, authentication_reference, scan_type.
 
-    A duplicate project is a later row with the same repository and branch as
-    an earlier valid row. The first row is kept. The later row is reported as
-    DUPLICATE_PROJECT and must not be queued. The same project name with a
-    different repository or branch is a different project.
+    Blank rows are ignored. When repository_url is provided, it must be a valid
+    `https://github.com/{owner}/{repo}` URL and scan_type must be GITHUB.
+    When repository_url is empty or omitted, the Application and Module are still
+    registered without queuing a GitHub scan.
     """
     if len(data) == 0:
         raise ValueError("empty file: file contains 0 bytes")
@@ -350,12 +348,14 @@ def parse_bulk(filename: str, data: bytes, max_bytes: int) -> tuple[list[dict], 
     if not rows:
         raise ValueError("empty file: spreadsheet contains no rows")
 
+    required_cols = ("application_name", "module_name", "version")
+
     # Find the header row (look for row containing all required columns)
     header_idx = -1
     header: dict[str, int] = {}
     for i, r in enumerate(rows):
         candidate = {str(cell).strip().lower(): col_idx for col_idx, cell in enumerate(r) if str(cell).strip()}
-        if all(req in candidate for req in ("project_name", "application_name", "version", "repository_url")):
+        if all(req in candidate for req in required_cols):
             header_idx = i
             header = candidate
             break
@@ -363,14 +363,17 @@ def parse_bulk(filename: str, data: bytes, max_bytes: int) -> tuple[list[dict], 
     if header_idx == -1:
         first_row = next((r for r in rows if any(str(c).strip() for c in r)), rows[0])
         header = {str(cell).strip().lower(): col_idx for col_idx, cell in enumerate(first_row) if str(cell).strip()}
-        for required in ("project_name", "application_name", "version", "repository_url"):
+        for required in required_cols:
             if required not in header:
-                raise ValueError(f"missing required column: {required}")
+                raise ValueError(
+                    f"missing required column: {required}. "
+                    "Required columns: application_name, module_name, version (repository_url is optional)."
+                )
         header_idx = 0
 
     out = []
     errors = []
-    seen: dict[str, int] = {}
+    seen: dict[tuple[str, ...], int] = {}
     for index, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
         if not any(str(cell).strip() for cell in row):
             continue
@@ -381,43 +384,61 @@ def parse_bulk(filename: str, data: bytes, max_bytes: int) -> tuple[list[dict], 
                 return ""
             return str(row[pos]).strip()
 
+        app_name = field("application_name")
+        mod_name = field("module_name")
+        version = field("version")
+        repo_url = field("repository_url")
+        branch = field("branch")
+        raw_scan_type = field("scan_type").upper()
+        scan_type = (
+            "GITHUB"
+            if raw_scan_type in ("", "GITHUB", "GIT", "REMOTE GIT", "REMOTE_GIT")
+            else raw_scan_type
+        )
+
         item = {
             "row_number": index,
-            "project_name": field("project_name"),
-            "application_name": field("application_name"),
-            "version": field("version"),
-            "repository_url": field("repository_url"),
-            "branch": field("branch"),
+            "application_name": app_name,
+            "module_name": mod_name,
+            # Keep project_name alias populated with parent Application for internal compatibility
+            "project_name": app_name,
+            "version": version,
+            "repository_url": repo_url,
+            "branch": branch,
             "authentication_reference": field("authentication_reference"),
-            "scan_type": field("scan_type").upper() or "GITHUB",
+            "scan_type": scan_type,
         }
         row_errors = []
-        if not item["project_name"]:
-            row_errors.append({"row": index, "field": "project_name", "code": "MISSING_PROJECT_NAME", "message": "project_name is required"})
-        if not item["application_name"]:
+        if not app_name:
             row_errors.append({"row": index, "field": "application_name", "code": "MISSING_APPLICATION_NAME", "message": "application_name is required"})
-        if not item["repository_url"]:
-            row_errors.append({"row": index, "field": "repository_url", "code": "MISSING_REPOSITORY_URL", "message": "repository_url is required"})
-        else:
+        if not mod_name:
+            row_errors.append({"row": index, "field": "module_name", "code": "MISSING_MODULE_NAME", "message": "module_name is required"})
+        if not version:
+            row_errors.append({"row": index, "field": "version", "code": "MISSING_VERSION", "message": "version is required"})
+        if repo_url:
             try:
-                item["repository_url"] = canonical_github_url(item["repository_url"])
+                item["repository_url"] = canonical_github_url(repo_url)
             except ValueError as exc:
-                row_errors.append({"row": index, "field": "repository_url", "code": "INVALID_GITHUB_URL", "message": str(exc)})
-        if item["scan_type"] != "GITHUB":
-            row_errors.append({"row": index, "field": "scan_type", "code": "UNSUPPORTED_SCAN_TYPE", "message": "only GITHUB is supported for bulk"})
+                row_errors.append({"row": index, "field": "repository_url", "code": "INVALID_GITHUB_URL", "message": f"Row {index}: {exc}"})
+            if scan_type != "GITHUB":
+                row_errors.append({"row": index, "field": "scan_type", "code": "UNSUPPORTED_SCAN_TYPE", "message": "only GITHUB is supported for bulk"})
         if not row_errors:
-            key = bulk_project_key(item["repository_url"], item["branch"])
+            if item["repository_url"]:
+                key = (app_name.lower(), mod_name.lower(), bulk_project_key(item["repository_url"], branch))
+            else:
+                key = (app_name.lower(), mod_name.lower(), version.lower(), "no_repo")
             if key in seen:
                 first = seen[key]
-                branch = item["branch"] or "the default branch"
+                branch_label = branch or "the default branch"
+                target_desc = f"{item['repository_url']} ({branch_label})" if item["repository_url"] else f"{app_name} / {mod_name} ({version})"
                 row_errors.append(
                     {
                         "row": index,
-                        "field": "repository_url",
+                        "field": "repository_url" if item["repository_url"] else "module_name",
                         "code": "DUPLICATE_PROJECT",
                         "message": (
-                            f"Duplicate project of row {first}. "
-                            f"{item['repository_url']} ({branch}) is already in this file, so this row is skipped."
+                            f"Duplicate row of row {first}. "
+                            f"{target_desc} is already in this file, so this row is skipped."
                         ),
                     }
                 )

@@ -157,5 +157,9 @@ export function mapInventoryComponent(row: ApiInventoryComponent): SBOMComponent
     fileName: row.file_name || undefined,
     createdBy: row.created_by || undefined,
     compliance: 95,
+    usageStatus: 'DECLARED',
+    declaredVersion: row.version || '',
+    versionSource: row.version ? 'MANIFEST' : 'UNKNOWN',
+    versionConfidence: row.version ? 'DECLARED' : 'UNKNOWN',
   };
 }

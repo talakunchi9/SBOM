@@ -60,6 +60,12 @@ export interface ApiComponent {
   direct: boolean;
   source_manifest?: string;
   scope?: string;
+  usage_status?: string;
+  usage_metadata?: Record<string, any>;
+  declared_version?: string;
+  latest_version?: string;
+  version_source?: string;
+  version_confidence?: string;
 }
 
 export interface ApiEvent {
@@ -95,8 +101,9 @@ export interface ApiBulkItem {
   id?: string;
   row_number?: number;
   scan_id?: string;
-  project_name?: string;
   application_name?: string;
+  module_name?: string;
+  project_name?: string;
   version?: string;
   repository_url?: string;
   status: string;
@@ -110,10 +117,13 @@ export interface ApiBulkItem {
 export interface ApiBulk {
   id: string;
   project_id?: string;
+  bulk_name?: string;
+  lifecycle_status?: string;
   status: string;
   filename?: string;
   total_rows: number;
   queued_rows?: number;
+  registered_rows?: number;
   invalid_rows: number;
   created_at?: string;
   started_at?: string;
@@ -269,18 +279,31 @@ export function createGitHubScan(input: {
   });
 }
 
-export function createBulkScan(file: File, project: string): Promise<ApiBulk> {
+export function createBulkScan(file: File, applicationName = ''): Promise<ApiBulk> {
   if (file.size === 0) {
     throw new ApiError('EMPTY_FILE', `The spreadsheet file "${file.name}" is empty (0 bytes). Empty files cannot be scanned.`);
   }
   const body = new FormData();
   body.append('file', file);
-  body.append('project_name', project);
+  if (applicationName) {
+    body.append('application_name', applicationName);
+  }
   return request('/api/v1/scans/bulk', { method: 'POST', body });
 }
 
 export function getBulkScan(id: string): Promise<ApiBulk> {
   return request(`/api/v1/bulk-scans/${id}`);
+}
+
+export function updateBulkLifecycleStatus(
+  bulkId: string,
+  lifecycleStatus: 'Active' | 'Decommissioned' | 'Inactive',
+): Promise<{ bulk_id: string; applications: string[]; lifecycle_status: string }> {
+  return request(`/api/v1/bulk-scans/${encodeURIComponent(bulkId)}/lifecycle-status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lifecycle_status: lifecycleStatus }),
+  });
 }
 
 export async function createGitHubPat(name: string, token: string): Promise<string> {
@@ -410,12 +433,22 @@ export function mapScan(scan: ApiScan): ScanJob {
   };
 }
 
+function stripBulkExtension(filename?: string): string {
+  const raw = (filename || '').trim();
+  if (!raw) return '';
+  const idx = raw.lastIndexOf('.');
+  return idx > 0 ? raw.slice(0, idx) : raw;
+}
+
 export function mapBulkItem(item: ApiBulkItem): BulkScanItemView {
+  const applicationName = item.application_name || item.project_name || '';
+  const moduleName = item.module_name || item.application_name || '';
   return {
     rowNumber: item.row_number || 0,
     scanId: item.scan_id || undefined,
-    projectName: item.project_name || '',
-    applicationName: item.application_name || '',
+    applicationName,
+    moduleName,
+    projectName: applicationName,
     version: item.version || '',
     repositoryUrl: item.repository_url || '',
     status: item.status,
@@ -439,7 +472,7 @@ export function mapBulkStatus(status: string): ScanStatus {
 export function bulkProgress(items: { status: string }[], totalRows: number): number {
   if (!totalRows) return 0;
   const settled = items.filter((item) =>
-    ['COMPLETED', 'FAILED', 'SKIPPED', 'DEAD_LETTER', 'CANCELLED'].includes(item.status),
+    ['COMPLETED', 'FAILED', 'SKIPPED', 'REGISTERED', 'DEAD_LETTER', 'CANCELLED'].includes(item.status),
   ).length;
   return Math.min(100, Math.round((settled / totalRows) * 100));
 }
@@ -448,16 +481,25 @@ export function mapBulkAggregate(bulk: ApiBulk): ScanJob {
   const items = (bulk.items || []).map(mapBulkItem);
   const status = mapBulkStatus(bulk.status);
   const completed = items.filter((item) => item.status === 'COMPLETED').length;
+  const registered = items.filter((item) => item.status === 'REGISTERED').length;
   const failed = items.filter((item) => item.status === 'FAILED' || item.status === 'DEAD_LETTER').length;
   const skipped = items.filter((item) => item.status === 'SKIPPED').length;
   const firstError = bulk.validation_errors?.find((err) => err.message)?.message;
   const settled = status === 'completed' || status === 'failed' || status === 'cancelled';
   const startedAt = bulk.started_at || bulk.created_at;
   const completedAt = bulk.completed_at;
+  const groupName = bulk.bulk_name || stripBulkExtension(bulk.filename) || bulk.project_id || 'Bulk Scan';
+  const appCount = new Set(items.map((item) => (item.applicationName || '').trim().toLowerCase()).filter(Boolean)).size;
+  const summaryParts = [
+    completed ? `${completed} scanned` : '',
+    registered ? `${registered} registered` : '',
+    failed ? `${failed} failed` : '',
+    skipped ? `${skipped} skipped` : '',
+  ].filter(Boolean);
   return {
     id: bulk.id,
-    targetProject: bulk.project_id || 'Bulk scan',
-    appService: 'Batch',
+    targetProject: groupName,
+    appService: appCount > 0 ? `${appCount} ${appCount === 1 ? 'App' : 'Apps'} · ${bulk.total_rows} ${bulk.total_rows === 1 ? 'Module' : 'Modules'}` : 'Batch',
     releaseTag: `${bulk.total_rows} rows`,
     scanType: 'Bulk Scan',
     source: bulk.filename || 'Bulk spreadsheet',
@@ -471,29 +513,31 @@ export function mapBulkAggregate(bulk: ApiBulk): ScanJob {
     highs: 0,
     mediums: 0,
     lows: 0,
-    logMessages: [`${completed} completed, ${failed} failed, ${skipped} skipped, ${bulk.total_rows} total`],
+    logMessages: [`${summaryParts.join(', ') || `${bulk.total_rows} total`}`],
     isBulkAggregate: true,
     bulkId: bulk.id,
     bulkItems: items,
     startedAt,
     completedAt,
+    lifecycleStatus: bulk.lifecycle_status || 'Active',
     duration: formatDuration(startedAt, settled ? completedAt : undefined),
     errorMessage: status === 'failed' ? (firstError || 'Bulk scan failed') : undefined,
   };
 }
 
 export function childJobsFromBulk(bulk: ApiBulk): ScanJob[] {
+  const groupName = bulk.bulk_name || stripBulkExtension(bulk.filename) || bulk.project_id || 'Bulk Scan';
   return (bulk.items || []).filter((item) => item.scan_id).map((item) => {
-    const isSettled = ['COMPLETED', 'FAILED', 'SKIPPED', 'DEAD_LETTER', 'CANCELLED'].includes(item.status);
+    const isSettled = ['COMPLETED', 'FAILED', 'SKIPPED', 'REGISTERED', 'DEAD_LETTER', 'CANCELLED'].includes(item.status);
     const itemStarted = item.started_at || bulk.started_at || bulk.created_at;
     const itemCompleted = isSettled ? (item.completed_at || bulk.completed_at) : undefined;
     return {
       id: item.scan_id as string,
-      targetProject: item.project_name || bulk.project_id || 'Bulk scan',
-      appService: item.application_name || '',
+      targetProject: item.application_name || item.project_name || groupName,
+      appService: item.module_name || item.application_name || '',
       releaseTag: item.version || 'UNKNOWN',
       scanType: 'Bulk Scan' as const,
-      source: item.repository_url || 'GitHub repository',
+      source: item.repository_url || 'No repository URL',
       status: mapStatus(item.status, item.status),
       stage: item.status,
       progress: progressFor(item.status === 'QUEUED' || item.status === 'PENDING' ? 'QUEUED' : item.status, item.status),
@@ -623,6 +667,13 @@ export function mapComponent(c: ApiComponent, project: string, application = '',
     directDependency: c.direct,
     supplier: '',
     purl: c.purl,
+    fileName: c.source_manifest || undefined,
     compliance: 0,
+    usageStatus: (c.usage_status as any) || 'UNKNOWN',
+    usageMetadata: c.usage_metadata || {},
+    declaredVersion: c.declared_version || '',
+    latestVersion: c.latest_version || '',
+    versionSource: (c.version_source as any) || 'UNKNOWN',
+    versionConfidence: (c.version_confidence as any) || 'UNKNOWN',
   };
 }

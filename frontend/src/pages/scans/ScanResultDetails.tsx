@@ -37,6 +37,7 @@ interface PreviewComponent {
   version: string;
   ecosystem: string;
   direct: boolean;
+  usageStatus?: string;
 }
 
 const STEP_STYLE: Record<StepState, string> = {
@@ -205,6 +206,7 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
               direct: c.directDependency ?? true,
               license: c.license,
               purl: c.purl,
+              usage_status: c.usageStatus,
             } as any));
           }
         }
@@ -239,6 +241,7 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
           version: component.version,
           ecosystem: component.ecosystem,
           direct: component.direct,
+          usageStatus: (component as { usageStatus?: string; usage_status?: string }).usageStatus || component.usage_status || 'UNKNOWN',
         })));
         setVulns(mappedVulns);
       } catch {
@@ -280,6 +283,7 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
       version: c.version,
       ecosystem: c.ecosystem || 'npm',
       direct: c.directDependency ?? true,
+      usageStatus: c.usageStatus || 'UNKNOWN',
     }));
   }, [components, contextComponents, job.id, job.targetProject, job.appService]);
 
@@ -323,7 +327,7 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">
-                {job.isBulkAggregate ? `Bulk Scan Batch (${job.source || 'Template'})` : job.targetProject}
+                {job.targetProject}
               </h3>
               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusClass(job.status)}`}>
                 {displayStatus(job.status)}
@@ -394,6 +398,43 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
             onOpenFindings={handleOpenFindings}
           />
         )}
+
+        {!job.isBulkAggregate && previewComponents.length > 0 && (() => {
+          let declared = 0;
+          let inUse = 0;
+          let notDetected = 0;
+          let usedNotDeclared = 0;
+          let indirectlyReq = 0;
+          let unknown = 0;
+          for (const c of previewComponents) {
+            const st = c.usageStatus || 'UNKNOWN';
+            if (st === 'DECLARED') declared += 1;
+            else if (st === 'IN_USE') inUse += 1;
+            else if (st === 'NOT_DETECTED_IN_SOURCE') notDetected += 1;
+            else if (st === 'USED_BUT_NOT_DECLARED') usedNotDeclared += 1;
+            else if (st === 'INDIRECTLY_REQUIRED') indirectlyReq += 1;
+            else unknown += 1;
+          }
+          const totalDeclared = declared + inUse + notDetected + indirectlyReq + unknown;
+          const totalDetectedInSource = inUse + usedNotDeclared;
+          return (
+            <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-slate-50/70 dark:bg-slate-900/40 p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
+                Dependency Usage Summary
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
+                <Meta label="Total Declared" value={String(totalDeclared)} />
+                <Meta label="In Source" value={String(totalDetectedInSource)} />
+                <Meta label="Declared" value={String(declared)} />
+                <Meta label="In Use" value={String(inUse)} />
+                <Meta label="Not Detected" value={String(notDetected)} />
+                <Meta label="Used Not Declared" value={String(usedNotDeclared)} />
+                <Meta label="Indirectly Req" value={String(indirectlyReq)} />
+                <Meta label="Unknown" value={String(unknown)} />
+              </div>
+            </div>
+          );
+        })()}
 
         {(viewJob.events || []).length > 0 && (
           <div className="bg-gray-950 rounded-xl p-3 text-xs font-mono text-gray-300 space-y-1 max-h-40 overflow-y-auto">
@@ -723,7 +764,7 @@ const BulkRows: React.FC<{
           <thead>
             <tr className="text-gray-500 border-b border-gray-100 dark:border-gray-800">
               <th className="px-3 py-2 font-semibold">Row</th>
-              <th className="px-3 py-2 font-semibold">Project</th>
+              <th className="px-3 py-2 font-semibold">Application / Module</th>
               <th className="px-3 py-2 font-semibold">Repository</th>
               <th className="px-3 py-2 font-semibold">Status</th>
               <th className="px-3 py-2 font-semibold">Duration</th>
@@ -731,46 +772,67 @@ const BulkRows: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-            {items.map((item) => {
-              const status = rowUiStatus(item, related);
-              const child = item.scanId ? related.find((scan) => scan.id === item.scanId) : undefined;
-              const rowStarted = item.startedAt || child?.startedAt;
-              const rowCompleted = item.completedAt || child?.completedAt;
-              const isSettled = ['completed', 'failed', 'dead_letter', 'skipped', 'cancelled'].includes(status.toLowerCase());
-              const rowDuration = rowStarted ? formatDuration(rowStarted, isSettled ? rowCompleted : undefined) : '—';
-              return (
-                <tr key={`${item.rowNumber}-${item.scanId || item.repositoryUrl}`}>
-                  <td className="px-3 py-2 font-mono text-gray-500">{item.rowNumber || '—'}</td>
-                  <td className="px-3 py-2">
-                    <span className="font-semibold text-gray-900 dark:text-white block">{item.projectName || '—'}</span>
-                    <span className="text-[10px] text-gray-500">{item.applicationName} {item.version}</span>
-                  </td>
-                  <td className="px-3 py-2 font-mono text-gray-600 dark:text-gray-300 max-w-[220px] truncate" title={item.repositoryUrl}>
-                    {item.repositoryUrl || '—'}
-                  </td>
-                  <td className="px-3 py-2">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusClass(status)}`}>
-                      {displayStatus(status)}
+            {Array.from(
+              items.reduce((acc, item) => {
+                const appKey = item.applicationName || item.projectName || 'Unspecified Application';
+                const list = acc.get(appKey) || [];
+                list.push(item);
+                acc.set(appKey, list);
+                return acc;
+              }, new Map<string, BulkScanItemView[]>()),
+            ).map(([appName, appItems]) => (
+              <React.Fragment key={appName}>
+                <tr className="bg-slate-50/90 dark:bg-slate-800/60">
+                  <td colSpan={6} className="px-3 py-2 font-bold text-gray-900 dark:text-white">
+                    <span>Application: {appName}</span>
+                    <span className="ml-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                      ({appItems.length} {appItems.length === 1 ? 'Module' : 'Modules'})
                     </span>
-                    {item.errorMessage && status !== 'completed' && status !== 'running' && status !== 'queued' && (
-                      <p className="text-[10px] text-red-600 dark:text-red-400 mt-1 max-w-[240px]">{item.errorMessage}</p>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-gray-500 whitespace-nowrap">
-                    {rowDuration}
-                  </td>
-                  <td className="px-3 py-2 text-right">
-                    {child ? (
-                      <button type="button" onClick={() => onOpenScan(child.id)} className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer">
-                        {child.componentsFound || 0} components
-                      </button>
-                    ) : (
-                      <span className="text-gray-400">—</span>
-                    )}
                   </td>
                 </tr>
-              );
-            })}
+                {appItems.map((item) => {
+                  const status = rowUiStatus(item, related);
+                  const child = item.scanId ? related.find((scan) => scan.id === item.scanId) : undefined;
+                  const rowStarted = item.startedAt || child?.startedAt;
+                  const rowCompleted = item.completedAt || child?.completedAt;
+                  const isSettled = ['completed', 'failed', 'dead_letter', 'skipped', 'registered', 'cancelled'].includes(status.toLowerCase());
+                  const rowDuration = rowStarted ? formatDuration(rowStarted, isSettled ? rowCompleted : undefined) : '—';
+                  const modName = item.moduleName || item.applicationName || '—';
+                  return (
+                    <tr key={`${item.rowNumber}-${item.scanId || modName}-${item.repositoryUrl}`}>
+                      <td className="px-3 py-2 font-mono text-gray-500">{item.rowNumber || '—'}</td>
+                      <td className="px-3 py-2 pl-6">
+                        <span className="font-semibold text-gray-900 dark:text-white block">{modName}</span>
+                        <span className="text-[10px] text-gray-500 font-mono">{item.version || '—'}</span>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-gray-600 dark:text-gray-300 max-w-[220px] truncate" title={item.repositoryUrl || 'No repository URL'}>
+                        {item.repositoryUrl || <span className="text-gray-400 italic">No repository URL</span>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusClass(status)}`}>
+                          {status === 'REGISTERED' ? 'Registered' : displayStatus(status)}
+                        </span>
+                        {item.errorMessage && status !== 'completed' && status !== 'running' && status !== 'queued' && (
+                          <p className="text-[10px] text-red-600 dark:text-red-400 mt-1 max-w-[240px]">{item.errorMessage}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-gray-500 whitespace-nowrap">
+                        {rowDuration}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {child ? (
+                          <button type="button" onClick={() => onOpenScan(child.id)} className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer">
+                            {child.componentsFound || 0} components
+                          </button>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </React.Fragment>
+            ))}
           </tbody>
         </table>
       </div>
