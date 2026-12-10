@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 from app.catalog.store import CatalogRepo, ensure_organization
@@ -11,6 +12,15 @@ from app.core.db import Database
 from app.core.metrics import METRICS
 from app.repositories.store import iso, utcnow
 from app.scans.orchestrator import Orchestrator
+
+
+def bulk_group_name(filename: str) -> str:
+    """Return display group name from uploaded bulk filename (without extension)."""
+    raw = (filename or "").strip()
+    if not raw:
+        return "Bulk Scan"
+    stem = Path(raw).stem.strip()
+    return stem or raw
 
 
 def row_problems(errors: list) -> dict[int, list]:
@@ -38,6 +48,8 @@ class BulkScanService:
         created: str,
     ) -> str:
         item_id = str(uuid.uuid4())
+        parent_app = row.get("application_name") or row.get("project_name") or ""
+        module_name = row.get("module_name") or row.get("application_name") or ""
         self.db.execute(
             """INSERT INTO scans (
                id, organization_id, project_id, application_id, application_name, application_version,
@@ -46,11 +58,11 @@ class BulkScanService:
                repository_url, branch)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                item_id, org, row["project_name"], row["application_name"], row["application_name"],
+                item_id, org, parent_app, module_name, module_name,
                 row["version"] or "UNKNOWN", "VERSION_MANUAL", "SBOM", "GITHUB", status, status,
                 error_code or "", error_message or "", "bulk-item:" + item_id, created,
                 created, created, bulk_id,
-                row["row_number"], filename, total, row["repository_url"], row.get("branch") or "",
+                row["row_number"], filename, total, row.get("repository_url") or "", row.get("branch") or "",
             ),
         )
         return item_id
@@ -66,6 +78,7 @@ class BulkScanService:
         if self.orch is None:
             raise RuntimeError("Orchestrator required for submit_bulk")
         bulk_id = str(uuid.uuid4())
+        group_name = bulk_group_name(filename)
         created = iso(utcnow())
         problems = row_problems(errors)
         catalog = CatalogRepo(self.db)
@@ -73,106 +86,119 @@ class BulkScanService:
         METRICS.add("bulk_scans_total")
         items = []
         queued = 0
+        registered = 0
+        invalid_count = 0
         seen_scans: set[str] = set()
         for row in rows:
             scan_id = ""
             error_code = ""
             error_message = ""
+            parent_app = row.get("application_name") or row.get("project_name") or project
+            module_name = row.get("module_name") or row.get("application_name") or ""
+            repo_url = (row.get("repository_url") or "").strip()
             row_probs = problems.get(row["row_number"]) or []
             if row_probs:
                 status = "SKIPPED"
                 error_code = row_probs[0]["code"]
                 error_message = "; ".join(problem["message"] for problem in row_probs)
+                invalid_count += 1
                 scan_id = self.insert_bulk_row(
                     org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
                 )
             else:
                 try:
-                    project_name = row["project_name"] or project
-                    application_name = row["application_name"]
                     with self.db.lock:
                         p_row = self.db.execute(
                             """SELECT lifecycle_status FROM applications
                                WHERE organization_id = ? AND (id = ? OR LOWER(name) = LOWER(?))
                                LIMIT 1""",
-                            (org, project_name, project_name),
+                            (org, parent_app, parent_app),
                         ).fetchone()
                     if p_row and str(p_row[0] or "").lower() == "decommissioned":
                         status = "FAILED"
                         error_code = "APPLICATION_DECOMMISSIONED"
                         error_message = "Application is decommissioned. Mark it Active first."
-                        errors.append({"row": row["row_number"], "field": "project_name", "code": error_code, "message": error_message})
-                        scan_id = self.insert_bulk_row(
-                            org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
-                        )
-                        continue
-
-                    if project_name and application_name:
-                        catalog.ensure_named(org, project_name, application_name)
-                    scan = self.orch.create_scan(
-                        {
-                            "organization_id": org,
-                            "project_id": project_name,
-                            "application_id": application_name,
-                            "application_name": application_name,
-                            "application_version": row["version"] or "UNKNOWN",
-                            "version_strategy": "VERSION_MANUAL",
-                            "bom_type": "SBOM",
-                            "source_type": "GITHUB",
-                            "source_payload": {
-                                "repository_url": row["repository_url"],
-                                "branch": row["branch"],
-                                "credential_id": row["authentication_reference"],
-                                "organization_id": org,
-                            },
-                            "bulk_scan_id": bulk_id,
-                            "bulk_row": row["row_number"],
-                            "repository_url": row["repository_url"],
-                            "branch": row["branch"],
-                        }
-                    )
-                except Exception as exc:
-                    status = "FAILED"
-                    error_code = getattr(exc, "code", "SCAN_CREATE_FAILED")
-                    error_message = str(exc)
-                    errors.append({"row": row["row_number"], "field": "repository_url", "code": error_code, "message": error_message})
-                    scan_id = self.insert_bulk_row(
-                        org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
-                    )
-                else:
-                    outcome = scan.get("outcome")
-                    if outcome == "existing" or scan["id"] in seen_scans:
-                        status = "SKIPPED"
-                        error_code = "DUPLICATE_PROJECT"
-                        branch = row["branch"] or "the default branch"
-                        error_message = (
-                            f"Duplicate project. Scan {scan['id']} already covers {row['repository_url']} ({branch}) "
-                            "for this application. That scan was kept and this row was not queued."
-                        )
-                        errors.append(
-                            {
-                                "row": row["row_number"],
-                                "field": "repository_url",
-                                "code": "DUPLICATE_PROJECT",
-                                "message": error_message,
-                            }
-                        )
+                        invalid_count += 1
+                        errors.append({"row": row["row_number"], "field": "application_name", "code": error_code, "message": error_message})
                         scan_id = self.insert_bulk_row(
                             org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
                         )
                     else:
-                        status = "QUEUED"
-                        scan_id = scan["id"]
-                        seen_scans.add(scan["id"])
-                        queued += 1
+                        if parent_app and module_name:
+                            catalog.ensure_named(org, parent_app, module_name)
+                        if not repo_url:
+                            status = "REGISTERED"
+                            registered += 1
+                            scan_id = self.insert_bulk_row(
+                                org, bulk_id, filename, len(rows), row, status, "", "", created,
+                            )
+                        else:
+                            scan = self.orch.create_scan(
+                                {
+                                    "organization_id": org,
+                                    "project_id": parent_app,
+                                    "application_id": module_name,
+                                    "application_name": module_name,
+                                    "application_version": row["version"] or "UNKNOWN",
+                                    "version_strategy": "VERSION_MANUAL",
+                                    "bom_type": "SBOM",
+                                    "source_type": "GITHUB",
+                                    "source_payload": {
+                                        "repository_url": repo_url,
+                                        "branch": row.get("branch") or "",
+                                        "credential_id": row.get("authentication_reference") or "",
+                                        "organization_id": org,
+                                    },
+                                    "bulk_scan_id": bulk_id,
+                                    "bulk_row": row["row_number"],
+                                    "repository_url": repo_url,
+                                    "branch": row.get("branch") or "",
+                                }
+                            )
+                            outcome = scan.get("outcome")
+                            if outcome == "existing" or scan["id"] in seen_scans:
+                                status = "SKIPPED"
+                                error_code = "DUPLICATE_PROJECT"
+                                branch = row.get("branch") or "the default branch"
+                                error_message = (
+                                    f"Duplicate module scan. Scan {scan['id']} already covers {repo_url} ({branch}) "
+                                    f"for {parent_app} / {module_name}. That scan was kept and this row was not queued."
+                                )
+                                invalid_count += 1
+                                errors.append(
+                                    {
+                                        "row": row["row_number"],
+                                        "field": "repository_url",
+                                        "code": "DUPLICATE_PROJECT",
+                                        "message": error_message,
+                                    }
+                                )
+                                scan_id = self.insert_bulk_row(
+                                    org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
+                                )
+                            else:
+                                status = "QUEUED"
+                                scan_id = scan["id"]
+                                seen_scans.add(scan["id"])
+                                queued += 1
+                except Exception as exc:
+                    status = "FAILED"
+                    error_code = getattr(exc, "code", "SCAN_CREATE_FAILED")
+                    error_message = str(exc)
+                    invalid_count += 1
+                    errors.append({"row": row["row_number"], "field": "repository_url", "code": error_code, "message": error_message})
+                    scan_id = self.insert_bulk_row(
+                        org, bulk_id, filename, len(rows), row, status, error_code, error_message, created,
+                    )
             payload = {
                 "id": scan_id,
                 "bulk_scan_id": bulk_id,
                 "row_number": row["row_number"],
-                "project_name": row["project_name"],
-                "application_name": row["application_name"],
+                "application_name": parent_app,
+                "module_name": module_name,
+                "project_name": parent_app,
                 "version": row["version"],
-                "repository_url": row["repository_url"],
+                "repository_url": repo_url,
                 "status": status,
                 "created_at": created,
             }
@@ -182,28 +208,36 @@ class BulkScanService:
                 payload["error_code"] = error_code
             if error_message:
                 payload["error_message"] = error_message
-            if status in ("SKIPPED", "FAILED"):
+            if status in ("SKIPPED", "FAILED", "REGISTERED"):
                 payload["started_at"] = created
                 payload["completed_at"] = created
             items.append(payload)
 
-        invalid_rows = len(rows) - queued
-        status = "PROCESSING" if queued else "FAILED"
+        if queued:
+            status = "PROCESSING"
+        elif registered and not invalid_count:
+            status = "COMPLETED"
+        elif registered and invalid_count:
+            status = "COMPLETED_WITH_ERRORS"
+        else:
+            status = "FAILED"
         self.db.execute(
             """UPDATE scans
                SET bulk_file_name=?, bulk_status=?, bulk_total_rows=?, bulk_invalid_rows=?, bulk_errors=?
                WHERE bulk_scan_id=?""",
-            (filename, status, len(rows), invalid_rows, json.dumps(errors), bulk_id),
+            (filename, status, len(rows), invalid_count, json.dumps(errors), bulk_id),
         )
         return {
             "id": bulk_id,
             "organization_id": org,
-            "project_id": project,
+            "project_id": group_name,
+            "bulk_name": group_name,
             "status": status,
             "filename": filename,
             "total_rows": len(rows),
             "queued_rows": queued,
-            "invalid_rows": invalid_rows,
+            "registered_rows": registered,
+            "invalid_rows": invalid_count,
             "created_at": created,
             "started_at": created,
             "completed_at": created if status in ("COMPLETED", "COMPLETED_WITH_ERRORS", "FAILED") else None,
@@ -213,12 +247,15 @@ class BulkScanService:
 
     def get_bulk(self, bulk_id: str, org: str) -> dict | None:
         item_rows = self.db.execute(
-            """SELECT id, bulk_scan_id, bulk_row_number, project_id, application_name, application_version,
-                      repository_url, scan_status, error_code, error_message, started_at, completed_at,
-                      bulk_file_name, bulk_total_rows, bulk_invalid_rows, bulk_errors, created_at, organization_id
-               FROM scans
-               WHERE bulk_scan_id = ? AND organization_id = ?
-               ORDER BY bulk_row_number, created_at""",
+            """SELECT s.id, s.bulk_scan_id, s.bulk_row_number, s.project_id, s.application_name, s.application_version,
+                      s.repository_url, s.scan_status, s.error_code, s.error_message, s.started_at, s.completed_at,
+                      s.bulk_file_name, s.bulk_total_rows, s.bulk_invalid_rows, s.bulk_errors, s.created_at, s.organization_id,
+                      COALESCE(a.lifecycle_status, 'Active') as lifecycle_status
+               FROM scans s
+               LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+                 AND a.organization_id = s.organization_id
+               WHERE s.bulk_scan_id = ? AND s.organization_id = ?
+               ORDER BY s.bulk_row_number, s.created_at""",
             (bulk_id, org),
         ).fetchall()
         if not item_rows:
@@ -231,14 +268,15 @@ class BulkScanService:
                 "id": item["id"],
                 "bulk_scan_id": item["bulk_scan_id"],
                 "row_number": item["bulk_row_number"],
+                "application_name": item["project_id"],
+                "module_name": item["application_name"],
                 "project_name": item["project_id"],
-                "application_name": item["application_name"],
                 "version": item["application_version"],
                 "repository_url": item["repository_url"],
                 "status": item["scan_status"],
                 "created_at": iso(item["created_at"]),
             }
-            if item["scan_status"] not in ("SKIPPED", "FAILED", "IGNORED"):
+            if item["scan_status"] not in ("SKIPPED", "FAILED", "IGNORED", "REGISTERED"):
                 payload["scan_id"] = item["id"]
             if item["error_code"]:
                 payload["error_code"] = item["error_code"]
@@ -251,16 +289,18 @@ class BulkScanService:
             items.append(payload)
         failed = sum(1 for item in items if item["status"] in ("FAILED", "SKIPPED", "DEAD_LETTER"))
         completed = sum(1 for item in items if item["status"] == "COMPLETED")
+        registered = sum(1 for item in items if item["status"] == "REGISTERED")
         running = sum(1 for item in items if item["status"] in ("RUNNING", "QUEUED", "PENDING"))
+        done = completed + registered
         if running:
             status = "PROCESSING"
-        elif failed and completed:
+        elif failed and done:
             status = "COMPLETED_WITH_ERRORS"
-        elif failed and not completed:
+        elif failed and not done:
             status = "FAILED"
-        elif head["bulk_invalid_rows"] and not completed:
+        elif head["bulk_invalid_rows"] and not done:
             status = "FAILED"
-        elif not completed:
+        elif not done:
             status = "PROCESSING"
         else:
             status = "COMPLETED"
@@ -273,10 +313,19 @@ class BulkScanService:
             completed_times = [item["completed_at"] for item in items if item.get("completed_at")]
             agg_completed = max(completed_times) if completed_times else (iso(head["completed_at"]) or iso(utcnow()))
 
+        group_name = bulk_group_name(head["bulk_file_name"])
+        lifecycle_values = [str(r["lifecycle_status"] or "Active") for r in item_rows]
+        agg_lifecycle = (
+            "Decommissioned"
+            if lifecycle_values and all(v.lower() == "decommissioned" for v in lifecycle_values)
+            else "Active"
+        )
         agg = {
             "id": bulk_id,
             "organization_id": head["organization_id"],
-            "project_id": head["project_id"],
+            "project_id": group_name,
+            "bulk_name": group_name,
+            "lifecycle_status": agg_lifecycle,
             "status": status,
             "filename": head["bulk_file_name"],
             "total_rows": head["bulk_total_rows"],

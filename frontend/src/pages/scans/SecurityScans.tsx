@@ -119,29 +119,61 @@ export const SecurityScans: React.FC = () => {
   const [scanSearch, setScanSearch] = useState('');
   const [scanStatusFilter, setScanStatusFilter] = useState('All');
   const [scanTypeFilter, setScanTypeFilter] = useState('All');
+  const [lifecycleFilter, setLifecycleFilter] = useState<'All' | 'Active' | 'Decommissioned'>('All');
   const [showScanFilters, setShowScanFilters] = useState(false);
 
+  const isScanDecommissioned = (s: ScanJob): boolean => {
+    const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+    if (sStatus === 'decommissioned' || sStatus === 'inactive') return true;
+    const pKey = (s.targetProject || '').toLowerCase().trim();
+    if (pKey && decommAppNames.has(pKey)) return true;
+    if (s.isBulkAggregate && s.bulkItems && s.bulkItems.length > 0) {
+      const appNames = s.bulkItems
+        .map((item) => (item.applicationName || item.projectName || '').toLowerCase().trim())
+        .filter(Boolean);
+      if (appNames.length > 0 && appNames.every((name) => decommAppNames.has(name))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const filteredScans = useMemo(() => {
+    const bulkAggregateIds = new Set(
+      scansHistory.filter((x) => x.isBulkAggregate && x.bulkId).map((x) => x.bulkId as string),
+    );
     return scansHistory.filter((s) => {
-      const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
-      const pKey = (s.targetProject || '').toLowerCase().trim();
-      const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
-      if (!showDecommissioned && isDecom) return false;
+      if (!s.isBulkAggregate && s.bulkId && bulkAggregateIds.has(s.bulkId)) {
+        return false;
+      }
+      const isDecom = isScanDecommissioned(s);
+      if (lifecycleFilter === 'Decommissioned' && !isDecom) return false;
+      if (lifecycleFilter === 'Active' && isDecom) return false;
+      if (lifecycleFilter === 'All' && !showDecommissioned && isDecom) return false;
       const q = scanSearch.toLowerCase();
+      const matchBulkChildren =
+        s.isBulkAggregate &&
+        (s.bulkItems || []).some(
+          (item) =>
+            (item.applicationName || item.projectName || '').toLowerCase().includes(q) ||
+            (item.moduleName || '').toLowerCase().includes(q) ||
+            (item.repositoryUrl || '').toLowerCase().includes(q),
+        );
       const matchSearch =
         !q ||
         s.targetProject.toLowerCase().includes(q) ||
         (s.appService && s.appService.toLowerCase().includes(q)) ||
         s.scanType.toLowerCase().includes(q) ||
         ((s as any).requestedBy && (s as any).requestedBy.toLowerCase().includes(q)) ||
-        s.status.toLowerCase().includes(q);
+        s.status.toLowerCase().includes(q) ||
+        Boolean(matchBulkChildren);
       const matchStatus = scanStatusFilter === 'All'
         || s.status === scanStatusFilter
         || (scanStatusFilter === 'running' && s.status === 'analyzing');
       const matchType = scanTypeFilter === 'All' || s.scanType === scanTypeFilter;
       return matchSearch && matchStatus && matchType;
     });
-  }, [scansHistory, showDecommissioned, decommAppNames, scanSearch, scanStatusFilter, scanTypeFilter]);
+  }, [scansHistory, showDecommissioned, decommAppNames, scanSearch, scanStatusFilter, scanTypeFilter, lifecycleFilter]);
 
   // Security Scans Table Pagination State
   const [scanPage, setScanPage] = useState<number>(1);
@@ -149,7 +181,7 @@ export const SecurityScans: React.FC = () => {
 
   useEffect(() => {
     setScanPage(1);
-  }, [scanSearch, scanStatusFilter, scanTypeFilter]);
+  }, [scanSearch, scanStatusFilter, scanTypeFilter, lifecycleFilter]);
 
   const totalScans = filteredScans.length;
   const totalScanPages = Math.max(1, Math.ceil(totalScans / scanPageSize));
@@ -164,6 +196,7 @@ export const SecurityScans: React.FC = () => {
     setScanSearch('');
     setScanStatusFilter('All');
     setScanTypeFilter('All');
+    setLifecycleFilter('All');
     setScanPage(1);
   };
 
@@ -385,6 +418,8 @@ export const SecurityScans: React.FC = () => {
   interface BulkProjectRow {
     id: string;
     rowNumber?: number;
+    applicationName?: string;
+    moduleName?: string;
     project: string;
     name: string;
     version: string;
@@ -488,7 +523,7 @@ export const SecurityScans: React.FC = () => {
       }
       if (classified.rows.length === 0) {
         setUploadedBulk(null);
-        setBulkFileError('The spreadsheet contains no project rows to scan.');
+        setBulkFileError('The spreadsheet contains no module rows to scan.');
         setBulkProjects([]);
         setBulkFile({
           name: fileName,
@@ -937,7 +972,15 @@ export const SecurityScans: React.FC = () => {
     const normalized = status.toLowerCase();
     return normalized === 'queued' || normalized === 'pending' || normalized === 'running' || normalized === 'analyzing';
   };
-  const waitingScans = scansHistory.filter((scan) => scan.status === 'queued' && scan.id !== activeScan?.id);
+  const waitingScans = scansHistory.filter((scan) => {
+    if (scan.status !== 'queued' || scan.id === activeScan?.id) return false;
+    if (isScanDecommissioned(scan)) return false;
+    if (activeScan?.isBulkAggregate && scan.bulkId && scan.bulkId === activeScan.bulkId) return false;
+    if (!scan.isBulkAggregate && scan.bulkId && scansHistory.some((x) => x.isBulkAggregate && x.bulkId === scan.bulkId)) {
+      return false;
+    }
+    return true;
+  });
 
   const handleCancel = async (job: ScanJob) => {
     if (cancellingId) return;
@@ -968,32 +1011,44 @@ export const SecurityScans: React.FC = () => {
 
   const handleRescan = (job: ScanJob) => {
     setRescanTargetJob(job);
-    setRescanSourceChoice('previous');
+    setRescanSourceChoice(job.isBulkAggregate || job.scanType === 'Bulk Scan' ? 'new_file' : 'previous');
     setRescanNewFile(null);
   };
 
   const executeRescan = async () => {
     if (!rescanTargetJob || rescanningId) return;
+    const isBulkTarget = Boolean(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan');
 
     if (rescanSourceChoice === 'new_file') {
       if (!rescanNewFile) {
         addToast({
           type: 'warning',
           title: 'File Required',
-          message: 'Please choose a new manifest or archive file to scan.',
+          message: isBulkTarget
+            ? 'Please choose a .csv, .xlsx, or .xls spreadsheet file to rescan.'
+            : 'Please choose a new manifest or archive file to scan.',
         });
         return;
       }
       setRescanningId(rescanTargetJob.id);
       try {
-        const scanId = await startScan({
-          projectName: rescanTargetJob.targetProject,
-          appService: rescanTargetJob.appService || '',
-          releaseTag: rescanTargetJob.releaseTag || 'v1.0.0',
-          scanType: 'Local Source',
-          source: rescanNewFile.name,
-          localFile: rescanNewFile,
-        });
+        const scanId = isBulkTarget
+          ? await startScan({
+              projectName: rescanTargetJob.targetProject,
+              appService: 'Batch',
+              releaseTag: '',
+              scanType: 'Bulk Scan',
+              source: rescanNewFile.name,
+              bulkFile: rescanNewFile,
+            })
+          : await startScan({
+              projectName: rescanTargetJob.targetProject,
+              appService: rescanTargetJob.appService || '',
+              releaseTag: rescanTargetJob.releaseTag || 'v1.0.0',
+              scanType: 'Local Source',
+              source: rescanNewFile.name,
+              localFile: rescanNewFile,
+            });
         setRescanTargetJob(null);
         setSelectedScanId(null);
         if (scanId) {
@@ -1001,7 +1056,7 @@ export const SecurityScans: React.FC = () => {
         }
         addToast({
           type: 'success',
-          title: 'Rescan Started',
+          title: isBulkTarget ? 'Bulk Rescan Started' : 'Rescan Started',
           message: `Rescanning ${rescanTargetJob.targetProject} with new file: ${rescanNewFile.name}.`,
         });
       } catch (err) {
@@ -1149,6 +1204,8 @@ export const SecurityScans: React.FC = () => {
           onScanStatusFilterChange={setScanStatusFilter}
           scanTypeFilter={scanTypeFilter}
           onScanTypeFilterChange={setScanTypeFilter}
+          lifecycleFilter={lifecycleFilter}
+          onLifecycleFilterChange={setLifecycleFilter}
           onResetFilters={handleResetScanFilters}
           onLaunchScan={goToLaunchScan}
           filteredScans={filteredScans}
@@ -1162,7 +1219,13 @@ export const SecurityScans: React.FC = () => {
           onSelectScan={setSelectedScanId}
           onExport={exportSBOM}
           onRescan={handleRescan}
-          onToggleLifecycle={(scan, newStatus) => updateApplicationLifecycle(scan.targetProject, newStatus)}
+          onToggleLifecycle={(scan, newStatus) =>
+            updateApplicationLifecycle(
+              scan.targetProject,
+              newStatus,
+              scan.isBulkAggregate && scan.bulkId ? scan.bulkId : undefined,
+            )
+          }
         />
       )}
 
@@ -1942,10 +2005,10 @@ export const SecurityScans: React.FC = () => {
                               Drag and drop file here, or browse files
                             </p>
                             <p className="text-[10px] text-gray-400 mt-1.5">
-                              Required columns: project_name, application_name, version, repository_url
+                              Required columns: <span className="font-mono font-semibold">application_name</span>, <span className="font-mono font-semibold">module_name</span>, <span className="font-mono font-semibold">version</span> · Optional: <span className="font-mono">repository_url</span>, <span className="font-mono">branch</span>
                             </p>
                             <p className="text-[10px] text-gray-400 mt-1">
-                              The same GitHub repository and branch is one project. The first row is scanned. Later copies and invalid rows are skipped, and the rest of the file still runs.
+                              Multiple modules sharing an Application Name are grouped under one parent Application. Rows without a repository URL register the Application &amp; Module without running a GitHub scan.
                             </p>
                             <input
                               ref={bulkFileInputRef}
@@ -1991,11 +2054,11 @@ export const SecurityScans: React.FC = () => {
                             </div>
                           </div> */}
 
-                          {/* Parsed Projects Matrix Table Preview */}
+                          {/* Parsed Applications & Modules Matrix Table Preview */}
                           <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden shadow-2xs">
                             <div className="px-3.5 py-2.5 bg-gray-50/80 dark:bg-gray-750/50 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
                               <span className="text-xs font-bold text-gray-800 dark:text-gray-200">
-                                Parsed Projects Matrix ({bulkProjects.length})
+                                Parsed Applications &amp; Modules ({bulkProjects.length})
                               </span>
                               <span className="text-[11px] text-gray-400">
                                 {bulkProjects.filter((row) => !row.rowStatus || row.rowStatus === 'ready').length} ready
@@ -2011,10 +2074,11 @@ export const SecurityScans: React.FC = () => {
                                 <thead>
                                   <tr className="border-b border-gray-200 dark:border-gray-700 text-gray-500 text-[11px] uppercase tracking-wider bg-gray-50/40 dark:bg-gray-800/40">
                                     <th className="p-2.5 pl-3.5 font-bold">#</th>
-                                    <th className="p-2.5 font-bold">Project Name</th>
-                                    <th className="p-2.5 font-bold">Repository / Source Path</th>
-                                    <th className="p-2.5 font-bold">Branch / Tag</th>
-                                    <th className="p-2.5 font-bold">Ecosystem</th>
+                                    <th className="p-2.5 font-bold">Application Name</th>
+                                    <th className="p-2.5 font-bold">Module Name</th>
+                                    <th className="p-2.5 font-bold">Version</th>
+                                    <th className="p-2.5 font-bold">Repository URL</th>
+                                    <th className="p-2.5 font-bold">Branch</th>
                                     <th className="p-2.5 pr-3.5 font-bold text-right">Status</th>
                                   </tr>
                                 </thead>
@@ -2022,27 +2086,38 @@ export const SecurityScans: React.FC = () => {
                                   {bulkProjects.map((row, index) => (
                                     <tr key={row.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-750/30">
                                       <td className="p-2.5 pl-3.5 text-gray-400 font-mono text-[11px]">{row.rowNumber || index + 1}</td>
-                                      <td className="p-2.5 font-bold text-gray-900 dark:text-white">{row.project}</td>
-                                      <td className="p-2.5 font-mono text-[11px] text-gray-600 dark:text-gray-300 truncate max-w-[220px]" title={row.rowMessage || row.source}>
-                                        {row.source}
+                                      <td className="p-2.5 font-bold text-gray-900 dark:text-white">{row.applicationName || row.project}</td>
+                                      <td className="p-2.5 font-semibold text-gray-700 dark:text-gray-300">{row.moduleName || row.name}</td>
+                                      <td className="p-2.5 font-mono text-[11px] text-gray-500">{row.version || '—'}</td>
+                                      <td className="p-2.5 font-mono text-[11px] text-gray-600 dark:text-gray-300 truncate max-w-[220px]" title={row.rowMessage || row.source || 'No repository URL'}>
+                                        {row.source || <span className="text-gray-400 italic">No repository URL</span>}
                                       </td>
                                       <td className="p-2.5 font-mono text-[11px] text-gray-500">{row.branch}</td>
-                                      <td className="p-2.5">
-                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300">
-                                          {row.ecosystem}
-                                        </span>
-                                      </td>
                                       <td className="p-2.5 pr-3.5 text-right">
                                         {row.rowStatus === 'duplicate' ? (
-                                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400" title={row.rowMessage}>
-                                            <AlertTriangle className="w-3.5 h-3.5" />
-                                            Duplicate
-                                          </span>
+                                          <div className="inline-flex flex-col items-end">
+                                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400" title={row.rowMessage}>
+                                              <AlertTriangle className="w-3.5 h-3.5" />
+                                              Duplicate
+                                            </span>
+                                            {row.rowMessage && (
+                                              <span className="text-[10px] text-amber-600/80 dark:text-amber-400/80 max-w-[200px] truncate" title={row.rowMessage}>
+                                                {row.rowMessage}
+                                              </span>
+                                            )}
+                                          </div>
                                         ) : row.rowStatus === 'invalid' ? (
-                                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400" title={row.rowMessage}>
-                                            <AlertTriangle className="w-3.5 h-3.5" />
-                                            Invalid
-                                          </span>
+                                          <div className="inline-flex flex-col items-end">
+                                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400" title={row.rowMessage}>
+                                              <AlertTriangle className="w-3.5 h-3.5" />
+                                              Invalid
+                                            </span>
+                                            {row.rowMessage && (
+                                              <span className="text-[10px] text-red-600/80 dark:text-red-400/80 max-w-[200px] truncate" title={row.rowMessage}>
+                                                {row.rowMessage}
+                                              </span>
+                                            )}
+                                          </div>
                                         ) : (
                                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400" title={row.rowMessage}>
                                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -2128,25 +2203,31 @@ export const SecurityScans: React.FC = () => {
                       {sourceType === 'bulk' ? (
                         <>
                           <div className="flex justify-between">
-                            <span className="text-gray-500">Project Name:</span>
-                            <span className="font-bold text-gray-900 dark:text-white">{projectName.trim() || 'From file'}</span>
+                            <span className="text-gray-500">Bulk Scan Group:</span>
+                            <span className="font-bold text-gray-900 dark:text-white">
+                              {bulkFile.name.replace(/\.[^.]+$/, '') || 'Bulk Scan'}
+                            </span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-gray-500">Application / Service:</span>
-                            <span className="font-semibold text-gray-900 dark:text-white">{appService.trim() || 'From file'}</span>
+                            <span className="text-gray-500">Source File:</span>
+                            <span className="font-mono text-gray-900 dark:text-white">{bulkFile.name}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-gray-500">Release Version:</span>
-                            <span className="font-mono font-semibold text-gray-900 dark:text-white">{releaseVersion.trim() || 'From file'}</span>
+                            <span className="text-gray-500">Total Modules:</span>
+                            <span className="font-mono font-semibold text-gray-900 dark:text-white">{bulkProjects.length}</span>
                           </div>
-                          <p className="text-gray-500 pt-2 border-t border-gray-200 dark:border-gray-700">Each ready row is its own scan. Duplicate projects and invalid rows are skipped.</p>
+                          <p className="text-gray-500 pt-2 border-t border-gray-200 dark:border-gray-700">
+                            Modules are grouped under their parent Application. Rows without a repository URL register the Application &amp; Module without scanning.
+                          </p>
                           {bulkProjects.length > 0 && (
                             <div className="space-y-1.5 max-h-40 overflow-y-auto">
                               {bulkProjects.map((row) => (
                                 <div key={row.id} className="flex justify-between gap-3">
-                                  <span className="font-semibold text-gray-900 dark:text-white truncate">{row.project}</span>
+                                  <span className="font-semibold text-gray-900 dark:text-white truncate">
+                                    {row.applicationName || row.project} <span className="text-gray-400">/</span> {row.moduleName || row.name}
+                                  </span>
                                   <span className={`truncate ${row.rowStatus === 'invalid' ? 'text-red-600' : row.rowStatus === 'duplicate' ? 'text-amber-600' : 'text-gray-500'}`}>
-                                    {row.rowStatus === 'duplicate' ? 'Duplicate' : row.rowStatus === 'invalid' ? 'Invalid' : `${row.name} · ${row.version || 'UNKNOWN'}`}
+                                    {row.rowStatus === 'duplicate' ? 'Duplicate' : row.rowStatus === 'invalid' ? 'Invalid' : `${row.version || 'UNKNOWN'}${row.source ? '' : ' · Register only'}`}
                                   </span>
                                 </div>
                               ))}
@@ -2156,11 +2237,11 @@ export const SecurityScans: React.FC = () => {
                       ) : (
                         <>
                           <div className="flex justify-between">
-                            <span className="text-gray-500">Project Name:</span>
+                            <span className="text-gray-500">Application Name:</span>
                             <span className="font-bold text-gray-900 dark:text-white">{projectName}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-gray-500">Application / Service:</span>
+                            <span className="text-gray-500">Module / Service:</span>
                             <span className="font-semibold text-gray-900 dark:text-white">{appService}</span>
                           </div>
                           <div className="flex justify-between">
@@ -2311,7 +2392,13 @@ export const SecurityScans: React.FC = () => {
           onSelectScan={setSelectedScanId}
           onExport={exportSBOM}
           onRescan={handleRescan}
-          onToggleLifecycle={(scan, newStatus) => updateApplicationLifecycle(scan.targetProject, newStatus)}
+          onToggleLifecycle={(scan, newStatus) =>
+            updateApplicationLifecycle(
+              scan.targetProject,
+              newStatus,
+              scan.isBulkAggregate && scan.bulkId ? scan.bulkId : undefined,
+            )
+          }
         />
       )}
 
@@ -2703,30 +2790,32 @@ export const SecurityScans: React.FC = () => {
               </p>
 
               <div className="space-y-3">
-                {/* Option A: Re-scan previous source */}
-                <label
-                  onClick={() => setRescanSourceChoice('previous')}
-                  className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all ${rescanSourceChoice === 'previous'
-                    ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-2xs'
-                    : 'border-gray-200 dark:border-gray-750 hover:border-gray-300 bg-white dark:bg-gray-850'
-                    }`}
-                >
-                  <input
-                    type="radio"
-                    name="rescan_choice"
-                    checked={rescanSourceChoice === 'previous'}
-                    onChange={() => setRescanSourceChoice('previous')}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-gray-900 dark:text-white">
-                      Re-scan Previously Uploaded Source
-                    </p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                      Source: {rescanTargetJob.source || 'Original scan source'}
-                    </p>
-                  </div>
-                </label>
+                {/* Option A: Re-scan previous source (single scans only) */}
+                {!(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan') && (
+                  <label
+                    onClick={() => setRescanSourceChoice('previous')}
+                    className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer transition-all ${rescanSourceChoice === 'previous'
+                      ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-2xs'
+                      : 'border-gray-200 dark:border-gray-750 hover:border-gray-300 bg-white dark:bg-gray-850'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="rescan_choice"
+                      checked={rescanSourceChoice === 'previous'}
+                      onChange={() => setRescanSourceChoice('previous')}
+                      className="mt-0.5 text-blue-600 focus:ring-blue-500"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-gray-900 dark:text-white">
+                        Re-scan Previously Uploaded Source
+                      </p>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+                        Source: {rescanTargetJob.source || 'Original scan source'}
+                      </p>
+                    </div>
+                  </label>
+                )}
 
                 {/* Option B: Upload new file */}
                 <label
@@ -2745,10 +2834,14 @@ export const SecurityScans: React.FC = () => {
                   />
                   <div className="flex-1 min-w-0">
                     <p className="text-xs font-semibold text-gray-900 dark:text-white">
-                      Upload a New File / Source
+                      {rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan'
+                        ? 'Upload Updated Bulk Spreadsheet (.CSV, .XLSX, .XLS)'
+                        : 'Upload a New File / Source'}
                     </p>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                      Upload an updated manifest (pom.xml, package.json, requirements.txt) or archive (.zip, .spdx, .json)
+                      {rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan'
+                        ? 'Upload an updated spreadsheet (.csv, .xlsx, .xls) with application_name, module_name, version, and optional repository_url'
+                        : 'Upload an updated manifest (pom.xml, package.json, requirements.txt) or archive (.zip, .spdx, .json)'}
                     </p>
 
                     {rescanSourceChoice === 'new_file' && (
@@ -2756,7 +2849,11 @@ export const SecurityScans: React.FC = () => {
                         <input
                           ref={rescanFileInputRef}
                           type="file"
-                          accept=".json,.xml,.spdx,.txt,.lock,.zip,.tar,.gz,pom.xml,package.json,requirements.txt"
+                          accept={
+                            rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan'
+                              ? '.csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel'
+                              : '.json,.xml,.spdx,.txt,.lock,.zip,.tar,.gz,pom.xml,package.json,requirements.txt'
+                          }
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             if (file) {

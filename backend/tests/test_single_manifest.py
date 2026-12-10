@@ -122,10 +122,8 @@ def test_mixed_ecosystem_folder_is_scanned_together(tmp_path: Path):
 
 def test_a_manifest_with_only_itself_is_still_scanned(tmp_path: Path):
     snap = _scan(tmp_path, "package.json", '{"name":"lodash","version":"4.17.15"}')
-    assert [(c["name"], c["version"], c["ecosystem"]) for c in snap["components"]] == [("lodash", "4.17.15", "npm")]
-    targets = VulnProvider("mitre", 5, "https://cveawg.mitre.org/api")._targets(snap)
-    assert targets[0][1]["package"]["ecosystem"] == "npm"
-    assert targets[0][1]["version"] == "4.17.15"
+    assert snap["components"] == []
+    assert snap["raw_metadata"]["root_packages"] == [{"name": "lodash", "version": "4.17.15", "ecosystem": "npm"}]
 
 
 def test_lowercase_single_filename_is_detected(tmp_path: Path):

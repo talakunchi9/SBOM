@@ -118,8 +118,8 @@ export const AddDependencyModal: React.FC = () => {
             <ProjectApplicationSelect
               variant="form"
               required
-              projectLabel="Project Name"
-              applicationLabel="Project Application"
+              projectLabel="Application Name"
+              applicationLabel="Module / Service"
               value={{ project: selectedProject, application: selectedApplication }}
               onChange={({ project, application }) => {
                 setSelectedProject(project);

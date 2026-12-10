@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from urllib.parse import urlparse, urlunparse
 
+import psycopg
 import pytest
 
 
@@ -15,6 +16,16 @@ def _derive_test_dsn() -> str:
     base = os.environ.get("DATABASE_URL", "").strip() or "postgresql://postgres:Abhi369@127.0.0.1:5432/sbom_test"
     parsed = urlparse(base)
     return urlunparse(parsed._replace(path="/sbom_test"))
+
+
+def _ensure_test_db_exists(test_dsn: str) -> None:
+    parsed = urlparse(test_dsn)
+    db_name = parsed.path.lstrip("/") or "sbom_test"
+    admin_dsn = urlunparse(parsed._replace(path="/postgres"))
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,)).fetchone()
+        if not exists:
+            conn.execute(f'CREATE DATABASE "{db_name}"')
 
 
 def pytest_configure(config) -> None:
@@ -30,3 +41,4 @@ def pytest_configure(config) -> None:
         raise pytest.UsageError(
             f"Refusing to run pytest against development database: {loaded_dsn}"
         )
+    _ensure_test_db_exists(loaded_dsn)

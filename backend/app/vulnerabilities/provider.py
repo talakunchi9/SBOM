@@ -112,6 +112,7 @@ class VulnProvider:
             score, vector, severity = extract_cvss_from_osv(detail)
             fixed = _fixed_for(detail, comp.get("name") or "")
             summary = detail.get("summary") or detail.get("details") or ""
+            ver_known = bool(query_version(str(comp.get("version") or "")))
             record = {
                 "component_id": comp["id"],
                 "vulnerability_id": vid,
@@ -121,6 +122,7 @@ class VulnProvider:
                 "cvss_vector": vector,
                 "description": summary,
                 "fixed_version": fixed,
+                "match_confidence": "CONFIRMED" if ver_known else "POTENTIAL_ADVISORY",
             }
             matches.append(record)
             _attach(comp, record, "osv")

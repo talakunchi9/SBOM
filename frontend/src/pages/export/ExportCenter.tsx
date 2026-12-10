@@ -101,7 +101,7 @@ export const ExportCenter: React.FC = () => {
   const handleExportProjectDetailsCSV = () => {
     const headers = [
       'Project ID',
-      'Project Name',
+      'Application Name',
       'Service Component',
       'Version',
       'Risk Level',
@@ -269,7 +269,7 @@ export const ExportCenter: React.FC = () => {
   const handleExportCertIn28Col = () => {
     const certInHeaders = [
       'Sl No',
-      'Project Name',
+      'Application Name',
       'Target Service',
       'Component Name',
       'Component Version',

@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Activity, ClipboardList, Filter, FolderGit2, Play, RotateCcw, Search, User } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, ClipboardList, Filter, FolderGit2, Layers, Play, RotateCcw, Search, User } from 'lucide-react';
 import type { ScanJob } from '../../../types';
 import { displayStatus, formatScanTimestamp12h } from '../scanProgress';
 import { ScanActionMenu } from '../ScanActionMenu';
@@ -16,6 +16,8 @@ interface ScansTableTabProps {
   onScanStatusFilterChange: (val: string) => void;
   scanTypeFilter: string;
   onScanTypeFilterChange: (val: string) => void;
+  lifecycleFilter: 'All' | 'Active' | 'Decommissioned';
+  onLifecycleFilterChange: (val: 'All' | 'Active' | 'Decommissioned') => void;
   onResetFilters: () => void;
   onLaunchScan: () => void;
   filteredScans: ScanJob[];
@@ -41,6 +43,8 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
   onScanStatusFilterChange,
   scanTypeFilter,
   onScanTypeFilterChange,
+  lifecycleFilter,
+  onLifecycleFilterChange,
   onResetFilters,
   onLaunchScan,
   filteredScans,
@@ -59,6 +63,9 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
   const navigate = useNavigate();
   const location = useLocation();
   const { showDecommissioned, setShowDecommissioned, projects } = useAppState();
+  const [expandedBulkIds, setExpandedBulkIds] = useState<Record<string, boolean>>({});
+  const toggleBulkExpand = (id: string) =>
+    setExpandedBulkIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   const decommAppNames = useMemo(() => {
     const set = new Set<string>();
@@ -84,7 +91,7 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                 type="text"
                 value={scanSearch}
                 onChange={(e) => onScanSearchChange(e.target.value)}
-                placeholder="Search by project name, application, scan type, status, or requester..."
+                placeholder="Search by application name, module, scan type, status, or requester..."
                 className="w-full pl-9 pr-4 py-2 text-xs bg-gray-50/70 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 hover:border-blue-300 dark:hover:border-blue-700 transition-colors shadow-2xs"
               />
             </div>
@@ -93,7 +100,7 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
             <button
               type="button"
               onClick={onToggleScanFilters}
-              className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0 ${showScanFilters || scanStatusFilter !== 'All' || scanTypeFilter !== 'All'
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0 ${showScanFilters || scanStatusFilter !== 'All' || scanTypeFilter !== 'All' || lifecycleFilter !== 'All'
                 ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-blue-600 dark:text-blue-400'
                 : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600'
                 }`}
@@ -101,7 +108,7 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
             >
               <Filter className="w-3.5 h-3.5" />
               <span>Filters</span>
-              {(scanStatusFilter !== 'All' || scanTypeFilter !== 'All') && (
+              {(scanStatusFilter !== 'All' || scanTypeFilter !== 'All' || lifecycleFilter !== 'All') && (
                 <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
               )}
             </button>
@@ -184,6 +191,16 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                 <option value="Bulk Scan">Bulk Scan</option>
               </select>
 
+              <select
+                value={lifecycleFilter}
+                onChange={(e) => onLifecycleFilterChange(e.target.value as 'All' | 'Active' | 'Decommissioned')}
+                className="text-xs px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs hover:border-blue-300 transition-colors"
+              >
+                <option value="All">All Lifecycle</option>
+                <option value="Active">Active</option>
+                <option value="Decommissioned">Decommissioned</option>
+              </select>
+
               <button
                 onClick={onResetFilters}
                 className="px-2.5 py-1.5 text-xs font-semibold text-gray-600 hover:text-red-600 dark:text-gray-300 dark:hover:text-red-400 bg-white dark:bg-gray-800 hover:bg-red-50 dark:hover:bg-red-950/40 border border-gray-200 dark:border-gray-700 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs ml-1"
@@ -213,21 +230,47 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
               {filteredScans.length > 0 ? (
-                paginatedScans.map((s) => (
-                  <tr key={s.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
-                    {/* APPLICATION NAME */}
-                    <td className="py-3.5 pl-5 pr-3 whitespace-nowrap">
-                      <div className="flex items-center gap-2">
-                        <FolderGit2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                        <span
-                          onClick={() => onSelectScan(s.id)}
-                          className="font-bold text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
-                          title={`View ${s.targetProject} details`}
-                        >
-                          {s.targetProject}
-                        </span>
-                      </div>
-                    </td>
+                paginatedScans.map((s) => {
+                  const isBulk = Boolean(s.isBulkAggregate && s.bulkItems && s.bulkItems.length > 0);
+                  const isExpanded = Boolean(expandedBulkIds[s.id]);
+                  const groupedApps = isBulk
+                    ? Array.from(
+                        (s.bulkItems || []).reduce((acc, item) => {
+                          const appName = item.applicationName || item.projectName || 'Unspecified Application';
+                          const list = acc.get(appName) || [];
+                          list.push(item);
+                          acc.set(appName, list);
+                          return acc;
+                        }, new Map<string, NonNullable<typeof s.bulkItems>>()),
+                      )
+                    : [];
+                  return (
+                    <React.Fragment key={s.id}>
+                      <tr className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
+                        {/* APPLICATION NAME (or Bulk Scan Group Name) */}
+                        <td className="py-3.5 pl-5 pr-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            {isBulk ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleBulkExpand(s.id)}
+                                className="p-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 cursor-pointer"
+                                title={isExpanded ? 'Collapse applications & modules' : 'Expand applications & modules'}
+                              >
+                                {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                              </button>
+                            ) : (
+                              <FolderGit2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                            )}
+                            <span
+                              onClick={() => onSelectScan(s.id)}
+                              className="font-bold text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+                              title={`View ${s.targetProject} details`}
+                            >
+                              {s.targetProject}
+                            </span>
+                          </div>
+                        </td>
 
                     {/* MODULE NAME */}
                     <td className="py-3.5 px-4 whitespace-nowrap">
@@ -281,7 +324,13 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                       {(() => {
                         const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
                         const pKey = (s.targetProject || '').toLowerCase().trim();
-                        const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
+                        const bulkAppsDecom =
+                          Boolean(s.isBulkAggregate && s.bulkItems && s.bulkItems.length > 0) &&
+                          (s.bulkItems || [])
+                            .map((item) => (item.applicationName || item.projectName || '').toLowerCase().trim())
+                            .filter(Boolean)
+                            .every((name) => decommAppNames.has(name));
+                        const isDecom = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey) || bulkAppsDecom;
                         const isActive = !isDecom;
                         return (
                           <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${isActive
@@ -321,7 +370,58 @@ export const ScansTableTab: React.FC<ScansTableTabProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))
+                  {isBulk && isExpanded && (
+                    <tr className="bg-slate-50/70 dark:bg-slate-900/40">
+                      <td colSpan={8} className="px-8 py-3">
+                        <div className="space-y-2.5">
+                          {groupedApps.map(([appName, modItems]) => (
+                            <div key={appName} className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/80 overflow-hidden">
+                              <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <FolderGit2 className="w-3.5 h-3.5 text-blue-500" />
+                                  <span className="font-bold text-gray-900 dark:text-white">Application: {appName}</span>
+                                </div>
+                                <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                                  {modItems.length} {modItems.length === 1 ? 'Module' : 'Modules'}
+                                </span>
+                              </div>
+                              <div className="divide-y divide-gray-100 dark:divide-gray-700/70">
+                                {modItems.map((m) => (
+                                  <div key={`${m.rowNumber}-${m.scanId || m.moduleName}`} className="px-4 py-2 flex items-center justify-between gap-4">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span className="font-semibold text-gray-800 dark:text-gray-200">{m.moduleName || m.applicationName}</span>
+                                      <span className="font-mono text-[11px] text-gray-500">{m.version || '—'}</span>
+                                      <span className="font-mono text-[11px] text-gray-400 truncate max-w-[260px]">
+                                        {m.repositoryUrl || 'No repository URL (Registered)'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-3 shrink-0">
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300">
+                                        {m.status === 'REGISTERED' ? 'Registered' : displayStatus(m.status)}
+                                      </span>
+                                      {m.scanId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectScan(m.scanId!)}
+                                          className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                        >
+                                          View Result
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+                );
+              })
               ) : (
                 <tr>
                   <td colSpan={8} className="py-8 px-4 text-center">

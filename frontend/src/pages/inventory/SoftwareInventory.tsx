@@ -96,6 +96,7 @@ export const SoftwareInventory: React.FC = () => {
   >({});
   const [selectedPackageForDrawer, setSelectedPackageForDrawer] = useState<string | null>(null);
   const [drawerData, setDrawerData] = useState<api.PackageOccurrencesResponse | null>(null);
+  const [selectedComponentForDrawer, setSelectedComponentForDrawer] = useState<any | null>(null);
   const [loadingDrawer, setLoadingDrawer] = useState(false);
   const [drawerFilter, setDrawerFilter] = useState('');
 
@@ -117,6 +118,7 @@ export const SoftwareInventory: React.FC = () => {
 
   const handleOpenOccurrenceDrawer = async (pkgName: string, purl?: string, currentComp?: any) => {
     setSelectedPackageForDrawer(pkgName);
+    setSelectedComponentForDrawer(currentComp || null);
     setLoadingDrawer(true);
     setDrawerFilter('');
 
@@ -246,6 +248,7 @@ export const SoftwareInventory: React.FC = () => {
   const [licenseFilter, setLicenseFilter] = useState(searchParams.get('license') || 'All Licenses');
   const [riskFilter, setRiskFilter] = useState(searchParams.get('risk') || 'All Risk Levels');
   const [sourceFilter, setSourceFilter] = useState(searchParams.get('source') || 'All Sources');
+  const [usageStatusFilter, setUsageStatusFilter] = useState(searchParams.get('usage') || 'All Usage');
   const [showFilters, setShowFilters] = useState(false);
 
   // Sync state if URL query param changes
@@ -287,8 +290,15 @@ export const SoftwareInventory: React.FC = () => {
         if (p.id) set.add(p.id.toLowerCase().trim());
       }
     });
+    (scansHistory || []).forEach((s) => {
+      if (s.isBulkAggregate) return;
+      const status = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (s.targetProject) set.add(s.targetProject.toLowerCase().trim());
+      }
+    });
     return set;
-  }, [projects]);
+  }, [projects, scansHistory]);
 
   // Build a lookup from vulnerabilities for components loaded from inventory_components
   const vulnStatsByPkg = useMemo(() => {
@@ -353,6 +363,12 @@ export const SoftwareInventory: React.FC = () => {
         riskLevel: effectiveRisk,
         ecosystem: comp.ecosystem || 'npm',
         directDependency: comp.directDependency !== undefined ? comp.directDependency : true,
+        usageStatus: comp.usageStatus || 'UNKNOWN',
+        usageMetadata: comp.usageMetadata || {},
+        declaredVersion: comp.declaredVersion || '',
+        latestVersion: comp.latestVersion || '',
+        versionSource: comp.versionSource || 'UNKNOWN',
+        versionConfidence: comp.versionConfidence || 'UNKNOWN',
         riskBadge:
           effectiveRisk === 'Critical'
             ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300'
@@ -373,10 +389,16 @@ export const SoftwareInventory: React.FC = () => {
   const scopeOptions = useMemo(() => {
     // 1. Unique projects
     const projectSet = new Set<string>();
-    (projects || []).forEach((p) => { if (p.name) projectSet.add(p.name); });
+    (projects || []).forEach((p) => {
+      const pStatus = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (!showDecommissioned && (pStatus === 'decommissioned' || pStatus === 'inactive' || decommAppNames.has((p.name || '').toLowerCase().trim()))) return;
+      if (p.name) projectSet.add(p.name);
+    });
     mockComponents.forEach((c) => { if (c.projectName) projectSet.add(c.projectName); });
     if (projectFilter && projectFilter !== 'All Projects' && !projectFilter.startsWith('scan:') && !projectFilter.startsWith('app:')) {
-      projectSet.add(projectFilter);
+      if (showDecommissioned || !decommAppNames.has(projectFilter.toLowerCase().trim())) {
+        projectSet.add(projectFilter);
+      }
     }
 
     const projectList = Array.from(projectSet).filter(Boolean).sort().map((pName) => {
@@ -393,6 +415,11 @@ export const SoftwareInventory: React.FC = () => {
     const scanMap = new Map<string, { id: string; project: string; app: string; scanId?: string; count: number }>();
 
     (scansHistory || []).forEach((scan) => {
+      if (scan.isBulkAggregate) return;
+      const sStatus = (scan.lifecycleStatus || (scan as any).lifecycle_status || '').toLowerCase().trim();
+      if (!showDecommissioned && (sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has((scan.targetProject || '').toLowerCase().trim()))) {
+        return;
+      }
       if (scan.status === 'completed' && scan.targetProject && scan.appService) {
         const key = `${scan.targetProject.toLowerCase()}|${scan.appService.toLowerCase()}`;
         const matchingComps = mockComponents.filter((c) => {
@@ -444,7 +471,7 @@ export const SoftwareInventory: React.FC = () => {
       projects: projectList,
       scans: singleScans,
     };
-  }, [projects, mockComponents, scansHistory, projectFilter]);
+  }, [projects, mockComponents, scansHistory, projectFilter, showDecommissioned, decommAppNames]);
 
   const currentScopeValue = useMemo(() => {
     if (scanFilter && scanFilter !== 'all') {
@@ -566,9 +593,12 @@ export const SoftwareInventory: React.FC = () => {
       sourceFilter === 'All Sources' ||
       (sourceFilter === 'Direct' && comp.directDependency) ||
       (sourceFilter === 'Transitive' && !comp.directDependency);
+    const matchUsage =
+      usageStatusFilter === 'All Usage' ||
+      (comp.usageStatus || 'UNKNOWN') === usageStatusFilter;
 
-    return matchProject && matchSearch && matchType && matchLicense && matchRisk && matchSource;
-  }), [mockComponents, searchQuery, projectFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter]);
+    return matchProject && matchSearch && matchType && matchLicense && matchRisk && matchSource && matchUsage;
+  }), [mockComponents, searchQuery, projectFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter, usageStatusFilter]);
 
   const writeFiltersToUrl = (next: {
     q?: string;
@@ -604,6 +634,7 @@ export const SoftwareInventory: React.FC = () => {
     setLicenseFilter('All Licenses');
     setRiskFilter('All Risk Levels');
     setSourceFilter('All Sources');
+    setUsageStatusFilter('All Usage');
     setProjectFilter('All Projects');
     setScanFilter('all');
     setAppFilter('all');
@@ -1353,6 +1384,23 @@ export const SoftwareInventory: React.FC = () => {
                 <option value="Transitive">Transitive</option>
               </select>
 
+              <select
+                value={usageStatusFilter}
+                onChange={(e) => {
+                  setUsageStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="text-xs px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs hover:border-blue-300 transition-colors"
+              >
+                <option value="All Usage">All Usage Status</option>
+                <option value="DECLARED">Declared</option>
+                <option value="IN_USE">In Use</option>
+                <option value="INDIRECTLY_REQUIRED">Indirectly Required</option>
+                <option value="NOT_DETECTED_IN_SOURCE">Not Detected in Source</option>
+                <option value="USED_BUT_NOT_DECLARED">Used but Not Declared</option>
+                <option value="UNKNOWN">Unknown</option>
+              </select>
+
               {/* Reset button adjacent to selects, no giant gap */}
               <button
                 onClick={handleResetFilters}
@@ -1378,6 +1426,7 @@ export const SoftwareInventory: React.FC = () => {
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">COMPONENT NAME</th>
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">PACKAGE NAME</th>
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">VERSION</th>
+                <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">USAGE STATUS</th>
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">OCCURRENCE</th>
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">FILE NAME</th>
                 <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-[11px] whitespace-nowrap">LICENSE</th>
@@ -1428,7 +1477,48 @@ export const SoftwareInventory: React.FC = () => {
                         {c.packageName}
                       </span>
                     </td>
-                    <td className="py-3 px-3 font-mono text-gray-600 dark:text-gray-400 whitespace-nowrap">{c.version}</td>
+                    <td className="py-3 px-3 font-mono text-gray-600 dark:text-gray-400 whitespace-nowrap">
+                      {c.version || 'Unknown'}
+                    </td>
+
+                    {/* USAGE STATUS */}
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      {(() => {
+                        const st = (c as any).usageStatus || 'UNKNOWN';
+                        const meta: Record<string, { label: string; cls: string }> = {
+                          DECLARED: {
+                            label: 'Declared',
+                            cls: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60',
+                          },
+                          IN_USE: {
+                            label: 'In Use',
+                            cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+                          },
+                          INDIRECTLY_REQUIRED: {
+                            label: 'Indirectly Required',
+                            cls: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/60',
+                          },
+                          NOT_DETECTED_IN_SOURCE: {
+                            label: 'Not Detected in Source',
+                            cls: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+                          },
+                          USED_BUT_NOT_DECLARED: {
+                            label: 'Used but Not Declared',
+                            cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+                          },
+                          UNKNOWN: {
+                            label: 'Unknown',
+                            cls: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+                          },
+                        };
+                        const badge = meta[st] || meta.UNKNOWN;
+                        return (
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
+                    </td>
 
                     {/* OCCURRENCE */}
                     <td className="py-3 px-3 whitespace-nowrap">
@@ -1777,12 +1867,16 @@ export const SoftwareInventory: React.FC = () => {
 
       <PackageOccurrencesDrawer
         selectedPackage={selectedPackageForDrawer}
-        onClose={() => setSelectedPackageForDrawer(null)}
+        onClose={() => {
+          setSelectedPackageForDrawer(null);
+          setSelectedComponentForDrawer(null);
+        }}
         loadingDrawer={loadingDrawer}
         drawerData={drawerData}
         drawerFilter={drawerFilter}
         onFilterChange={setDrawerFilter}
         filteredUsages={filteredOccurrenceUsages}
+        componentDetail={selectedComponentForDrawer}
       />
 
       {/* Upload File Pop-up Modal */}

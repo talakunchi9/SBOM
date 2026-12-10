@@ -67,8 +67,15 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
         if (p.id) set.add(p.id.toLowerCase().trim());
       }
     });
+    (scansHistory || []).forEach((s) => {
+      if (s.isBulkAggregate) return;
+      const status = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (s.targetProject) set.add(s.targetProject.toLowerCase().trim());
+      }
+    });
     return set;
-  }, [projects]);
+  }, [projects, scansHistory]);
 
   const updateMenuPosition = () => {
     if (!triggerRef.current) return;
@@ -134,7 +141,9 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       if (v.project) appSet.add(v.project);
     });
     (scansHistory || []).forEach((s) => {
-      if (!showDecommissioned && decommAppNames.has((s.targetProject || '').toLowerCase().trim())) return;
+      if (s.isBulkAggregate) return;
+      const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      if (!showDecommissioned && (sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has((s.targetProject || '').toLowerCase().trim()))) return;
       if (s.targetProject) appSet.add(s.targetProject);
     });
 

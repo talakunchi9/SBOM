@@ -4,6 +4,17 @@ export type ScanStatus = 'idle' | 'queued' | 'running' | 'analyzing' | 'complete
 export type ComplianceStatus = 'Compliant' | 'Needs Review' | 'Non-Compliant' | 'Exempt';
 export type LicenseType = 'MIT' | 'Apache-2.0' | 'BSD-3-Clause' | 'GPL-3.0' | 'LGPL-3.0' | 'MPL-2.0' | 'ISC' | 'Commercial' | 'Unknown';
 export type VexStatus = 'not_affected' | 'affected' | 'fixed' | 'under_investigation';
+export type UsageStatus = 'DECLARED' | 'IN_USE' | 'INDIRECTLY_REQUIRED' | 'NOT_DETECTED_IN_SOURCE' | 'USED_BUT_NOT_DECLARED' | 'UNKNOWN';
+export type VersionSource = 'LOCKFILE' | 'INSTALLED_METADATA' | 'MANIFEST' | 'OTHER_METADATA' | 'REGISTRY' | 'UNKNOWN';
+export type VersionConfidence = 'VERIFIED' | 'DECLARED' | 'SUGGESTED' | 'UNKNOWN';
+
+export interface UsageMetadata {
+  detection_method?: string;
+  source_files?: string[];
+  reference_count?: number;
+  confidence?: string;
+  analyzed_at?: string;
+}
 
 export interface Project {
   id: string;
@@ -107,6 +118,12 @@ export interface SBOMComponent {
   sha256?: string;
   reposCount?: number;
   dependencies?: string[] | number;
+  usageStatus?: UsageStatus;
+  usageMetadata?: UsageMetadata;
+  declaredVersion?: string;
+  latestVersion?: string;
+  versionSource?: VersionSource;
+  versionConfidence?: VersionConfidence;
 }
 
 export interface RemediationTicket {
@@ -204,8 +221,9 @@ export interface ScanEventView {
 export interface BulkScanItemView {
   rowNumber: number;
   scanId?: string;
-  projectName: string;
   applicationName: string;
+  moduleName: string;
+  projectName: string;
   version: string;
   repositoryUrl: string;
   status: string;

@@ -60,8 +60,8 @@ export const AddProjectModal: React.FC = () => {
               <FolderPlus className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-gray-900 dark:text-white">Register Target Project</h3>
-              <p className="text-xs text-gray-500">Add a new software project for SBOM tracking & compliance</p>
+              <h3 className="font-bold text-base text-gray-900 dark:text-white">Register Target Application</h3>
+              <p className="text-xs text-gray-500">Add a new software application for SBOM tracking & compliance</p>
             </div>
           </div>
           <button
@@ -75,7 +75,7 @@ export const AddProjectModal: React.FC = () => {
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div>
             <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
-              Project Name *
+              Application Name *
             </label>
             <input
               type="text"

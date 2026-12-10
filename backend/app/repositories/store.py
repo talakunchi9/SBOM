@@ -550,18 +550,26 @@ class BomRepo:
                     skipped_existing += 1
                 known.add(key)
                 kept.append(comp)
+                usage_meta = comp.get("usage_metadata") if isinstance(comp.get("usage_metadata"), dict) else {}
                 self.db.execute(
                     """INSERT INTO sbom_components (
                        id, sbom_id, name, version, ecosystem,
                        package_manager, package_url, cpe, content_hash, license_name, supplier_name,
-                       dependency_scope, is_direct_dependency, source_manifest, raw_component, created_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       dependency_scope, is_direct_dependency, source_manifest, raw_component, created_at,
+                       usage_status, usage_metadata, declared_version, latest_version, version_source, version_confidence)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?)""",
                     (
                         comp["id"], snap["id"], comp.get("name") or "", comp.get("version") or "",
                         comp.get("ecosystem") or "", comp.get("package_manager") or "", comp.get("purl") or "",
                         comp.get("cpe") or "", comp.get("hash") or "", comp.get("license") or "",
                         comp.get("supplier") or "", comp.get("scope") or "runtime", bool(comp.get("direct")),
                         comp.get("source_manifest") or "", json.dumps(stored_component_raw(comp.get("raw"))), now,
+                        comp.get("usage_status") or "UNKNOWN",
+                        json.dumps(usage_meta),
+                        comp.get("declared_version") or "",
+                        comp.get("latest_version") or "",
+                        comp.get("version_source") or "UNKNOWN",
+                        comp.get("version_confidence") or "UNKNOWN",
                     ),
                 )
             kept_ids = {comp["id"] for comp in kept}
@@ -732,13 +740,20 @@ class BomRepo:
                       package_manager, package_url AS purl, cpe, content_hash AS hash, license_name AS license,
                       supplier_name AS supplier, dependency_scope AS scope, is_direct_dependency AS direct_dependency,
                       source_manifest, raw_component AS raw, dependency_depth,
-                      first_detected_at, last_detected_at
+                      first_detected_at, last_detected_at,
+                      usage_status, usage_metadata, declared_version, latest_version, version_source, version_confidence
                FROM sbom_components WHERE sbom_id = ? ORDER BY ecosystem, name, version""",
             (snapshot_id,),
         ).fetchall()
         out = []
         for row in rows:
             raw = json.loads(row["raw"]) if row["raw"] else {}
+            raw_usage_meta = row["usage_metadata"] if "usage_metadata" in row.keys() else {}
+            if isinstance(raw_usage_meta, str):
+                try:
+                    raw_usage_meta = json.loads(raw_usage_meta)
+                except Exception:
+                    raw_usage_meta = {}
             item = {
                 "id": row["id"],
                 "sbom_id": row["sbom_id"],
@@ -750,6 +765,12 @@ class BomRepo:
                 "scope": row["scope"],
                 "direct": bool(row["direct_dependency"]),
                 "source_manifest": row["source_manifest"],
+                "usage_status": (row["usage_status"] if "usage_status" in row.keys() else "") or "UNKNOWN",
+                "usage_metadata": raw_usage_meta if isinstance(raw_usage_meta, dict) else {},
+                "declared_version": (row["declared_version"] if "declared_version" in row.keys() else "") or "",
+                "latest_version": (row["latest_version"] if "latest_version" in row.keys() else "") or "",
+                "version_source": (row["version_source"] if "version_source" in row.keys() else "") or "UNKNOWN",
+                "version_confidence": (row["version_confidence"] if "version_confidence" in row.keys() else "") or "UNKNOWN",
             }
             if row["first_detected_at"]:
                 item["first_detected_at"] = str(row["first_detected_at"])

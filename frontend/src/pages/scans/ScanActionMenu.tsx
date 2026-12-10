@@ -61,7 +61,14 @@ export const ScanActionMenu: React.FC<ScanActionMenuProps> = ({
 
   const sStatus = (scan.lifecycleStatus || (scan as any).lifecycle_status || '').toLowerCase().trim();
   const pKey = (scan.targetProject || '').toLowerCase().trim();
-  const isDecommissioned = sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey);
+  const bulkAppsDecom =
+    Boolean(scan.isBulkAggregate && scan.bulkItems && scan.bulkItems.length > 0) &&
+    (scan.bulkItems || [])
+      .map((item) => (item.applicationName || item.projectName || '').toLowerCase().trim())
+      .filter(Boolean)
+      .every((name) => decommAppNames.has(name));
+  const isDecommissioned =
+    sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has(pKey) || bulkAppsDecom;
 
   const appModules = useMemo(() => {
     const target = (scan.targetProject || '').toLowerCase();

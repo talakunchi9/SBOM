@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { FileCode, GitBranch, Layers, Search, X } from 'lucide-react';
 import type * as api from '../../../api/client';
+import type { SBOMComponent } from '../../../types';
 
 interface PackageOccurrencesDrawerProps {
   selectedPackage: string | null;
@@ -11,6 +12,7 @@ interface PackageOccurrencesDrawerProps {
   drawerFilter: string;
   onFilterChange: (val: string) => void;
   filteredUsages: api.PackageOccurrenceUsage[];
+  componentDetail?: Partial<SBOMComponent> | null;
 }
 
 export const PackageOccurrencesDrawer: React.FC<PackageOccurrencesDrawerProps> = ({
@@ -21,6 +23,7 @@ export const PackageOccurrencesDrawer: React.FC<PackageOccurrencesDrawerProps> =
   drawerFilter,
   onFilterChange,
   filteredUsages,
+  componentDetail,
 }) => {
   if (!selectedPackage) return null;
 
@@ -88,6 +91,59 @@ export const PackageOccurrencesDrawer: React.FC<PackageOccurrencesDrawerProps> =
         </div>
 
         {/* Filter Toolbar */}
+        {componentDetail && (
+          <div className="px-6 py-3 border-b border-gray-200 dark:border-gray-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs space-y-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              Dependency Usage & Version Resolution
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div>
+                <span className="text-[10px] text-gray-400 block">Installed Version</span>
+                <span className="font-mono font-semibold text-gray-900 dark:text-white">
+                  {componentDetail.version || 'Unknown'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block">Declared Version</span>
+                <span className="font-mono font-semibold text-gray-900 dark:text-white">
+                  {componentDetail.declaredVersion || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block">Latest (Registry)</span>
+                <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                  {componentDetail.latestVersion || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block">Version Source / Confidence</span>
+                <span className="font-semibold text-gray-800 dark:text-gray-200">
+                  {componentDetail.versionSource || 'UNKNOWN'} ({componentDetail.versionConfidence || 'UNKNOWN'})
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block">Usage Status</span>
+                <span className="font-semibold text-gray-800 dark:text-gray-200">
+                  {componentDetail.usageStatus || 'UNKNOWN'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block">Detection / References</span>
+                <span className="font-semibold text-gray-800 dark:text-gray-200">
+                  {componentDetail.usageMetadata?.detection_method || 'none'} ({componentDetail.usageMetadata?.reference_count ?? 0})
+                </span>
+              </div>
+            </div>
+            {(componentDetail.usageMetadata?.source_files || []).length > 0 && (
+              <div>
+                <span className="text-[10px] text-gray-400 block">Source Files</span>
+                <div className="font-mono text-[11px] text-gray-700 dark:text-gray-300 truncate">
+                  {(componentDetail.usageMetadata?.source_files || []).join(', ')}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <div className="p-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50/40 dark:bg-gray-900/20 flex items-center justify-between gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
