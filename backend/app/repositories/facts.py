@@ -39,39 +39,39 @@ def _safe_get(row: Any, key: str, index: int) -> Any:
 def resolve_catalog_ids(
     db,
     organization_id: str,
-    project_name: str,
     application_name: str,
+    module_name: str,
 ) -> tuple[str | None, str | None]:
     """Map the names or IDs stored on a scan to application and module ids."""
-    project_name = (project_name or "").strip()
     application_name = (application_name or "").strip()
-    if not (organization_id or "").strip() or not project_name:
+    module_name = (module_name or "").strip()
+    if not (organization_id or "").strip() or not application_name:
         return None, None
 
     row = db.execute(
-        """SELECT p.id AS project_id, m.id AS application_id
-           FROM applications p
+        """SELECT a.id AS application_id, m.id AS module_id
+           FROM applications a
            LEFT JOIN modules m
-             ON m.application_id = p.id
-            AND m.organization_id = p.organization_id
+             ON m.application_id = a.id
+            AND m.organization_id = a.organization_id
             AND (m.name = ? OR lower(m.name) = lower(?) OR m.id = ?)
-           WHERE p.organization_id = ? 
-             AND (p.name = ? OR lower(p.name) = lower(?) OR p.id = ?)
+           WHERE a.organization_id = ? 
+             AND (a.name = ? OR lower(a.name) = lower(?) OR a.id = ?)
            LIMIT 1""",
         (
-            application_name,
-            application_name,
-            application_name,
+            module_name,
+            module_name,
+            module_name,
             organization_id,
-            project_name,
-            project_name,
-            project_name,
+            application_name,
+            application_name,
+            application_name,
         ),
     ).fetchone()
 
     if row is None:
         return None, None
-    return _safe_get(row, "project_id", 0), _safe_get(row, "application_id", 1)
+    return _safe_get(row, "application_id", 0), _safe_get(row, "module_id", 1)
 
 
 def stored_metadata(raw: dict | None) -> dict:
@@ -93,17 +93,24 @@ def stored_component_raw(raw: dict | None) -> dict:
 def persist_snapshot_facts(db, snap: dict[str, Any], components: list[dict[str, Any]]) -> None:
     """Write findings, NTIA flags, depth, and dependency ids for one SBOM."""
     sbom_id = snap["id"]
-    project_id, application_id = resolve_catalog_ids(
+    has_mod = bool(snap.get("module_id") or snap.get("module_name"))
+    if snap.get("project_id") and not has_mod:
+        snap_app = str(snap.get("project_id") or "")
+        snap_mod = str(snap.get("application_name") or snap.get("application_id") or "")
+    else:
+        snap_app = str(snap.get("application_name") or snap.get("application_id") or snap.get("project_id") or "")
+        snap_mod = str(snap.get("module_name") or snap.get("module_id") or "")
+    cat_app_id, cat_mod_id = resolve_catalog_ids(
         db,
         str(snap.get("organization_id") or ""),
-        str(snap.get("project_id") or ""),
-        str(snap.get("application_id") or ""),
+        snap_app,
+        snap_mod,
     )
     db.execute(
         """UPDATE sboms
-           SET catalog_project_id = ?, catalog_application_id = ?, facts_normalized = TRUE
+           SET catalog_application_id = ?, catalog_module_id = ?, facts_normalized = TRUE
            WHERE id = ?""",
-        (project_id, application_id, sbom_id),
+        (cat_app_id, cat_mod_id, sbom_id),
     )
     kept = {comp["id"] for comp in components}
     children: dict[str, list[str]] = {}
@@ -167,14 +174,16 @@ def persist_snapshot_facts(db, snap: dict[str, Any], components: list[dict[str, 
         kept,
         snap.get("raw_metadata") or {},
         str(snap.get("organization_id") or "default"),
-        str(snap.get("project_id") or ""),
+        str(snap.get("application_name") or snap.get("application_id") or snap.get("project_id") or ""),
+        str(snap.get("module_name") or snap.get("module_id") or ""),
     )
 
 
 def overlay_snapshot_facts(db, snap: dict[str, Any]) -> None:
     """Fill match and compliance dictionaries from findings and NTIA columns."""
     org_id = str(snap.get("organization_id") or "default").strip() or "default"
-    project_name = str(snap.get("project_id") or "").strip()
+    app_name = str(snap.get("application_name") or snap.get("application_id") or snap.get("project_id") or "").strip()
+    mod_name = str(snap.get("module_name") or snap.get("module_id") or "").strip()
     findings = db.execute(
         """SELECT DISTINCT ON (f.sbom_component_id, v.vulnerability_key)
                   f.sbom_component_id, v.vulnerability_key, v.reference_urls, f.source, f.severity,
@@ -188,11 +197,13 @@ def overlay_snapshot_facts(db, snap: dict[str, Any]) -> None:
            LEFT JOIN vulnerability_triage t
              ON UPPER(t.vulnerability_key) = UPPER(v.vulnerability_key)
             AND t.organization_id = ?
-            AND (t.project_name = ? OR t.project_name = '')
+            AND (LOWER(t.application_name) = LOWER(?) OR t.application_name = '')
+            AND (? = '' OR LOWER(t.module_name) = LOWER(?) OR t.module_name = '')
            WHERE f.sbom_id = ?
            ORDER BY f.sbom_component_id, v.vulnerability_key,
-                    CASE WHEN t.project_name <> '' THEN 0 ELSE 1 END""",
-        (org_id, project_name, snap["id"]),
+                    CASE WHEN t.application_name <> '' THEN 0 ELSE 1 END,
+                    CASE WHEN t.module_name <> '' THEN 0 ELSE 1 END""",
+        (org_id, app_name, mod_name, mod_name, snap["id"]),
     ).fetchall()
     matches = []
     attached: dict[str, list[dict[str, Any]]] = {}
@@ -270,7 +281,8 @@ def _persist_findings(
     kept: set[str],
     metadata: dict,
     org_id: str = "default",
-    project_name: str = "",
+    application_name: str = "",
+    module_name: str = "",
 ) -> None:
     seen: set[tuple[str, str]] = set()
     for match in metadata.get("vulnerability_matches") or []:
@@ -285,9 +297,12 @@ def _persist_findings(
         triage_row = db.execute(
             """SELECT status, vex_status FROM vulnerability_triage
                WHERE organization_id = ? AND UPPER(vulnerability_key) = ?
-                 AND (project_name = ? OR project_name = '')
-               ORDER BY CASE WHEN project_name <> '' THEN 0 ELSE 1 END LIMIT 1""",
-            (org_id, key, project_name),
+                 AND (LOWER(application_name) = LOWER(?) OR application_name = '')
+                 AND (? = '' OR LOWER(module_name) = LOWER(?) OR module_name = '')
+               ORDER BY CASE WHEN application_name <> '' THEN 0 ELSE 1 END,
+                        CASE WHEN module_name <> '' THEN 0 ELSE 1 END
+               LIMIT 1""",
+            (org_id, key, application_name, module_name, module_name),
         ).fetchone()
         status_val = (_safe_get(triage_row, "status", 0) if triage_row else "") or match.get("status") or "Open"
         vex_val = (_safe_get(triage_row, "vex_status", 1) if triage_row else "") or match.get("vex_status") or "affected"

@@ -21,14 +21,21 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
-import { Project, SBOMComponent, Vulnerability } from '../../types';
+import { Application, SBOMComponent, Vulnerability } from '../../types';
+
+function matchesTargetApplication(itemApp: string | undefined, targetName: string): boolean {
+  const a = (itemApp || '').trim().toLowerCase();
+  const t = targetName.trim().toLowerCase();
+  if (!a || !t) return false;
+  return a === t || a.startsWith(`${t} / `) || a.startsWith(`${t}/`);
+}
 
 export const ExportCenter: React.FC = () => {
-  const { projects, components, vulnerabilities, addToast } = useAppState();
+  const { projects, components, vulnerabilities, showDecommissioned, addToast } = useAppState();
 
   // Scope selection
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
-  const [activeCategory, setActiveCategory] = useState<'all' | 'project-details' | 'regulatory' | 'sboms' | 'attestation'>('all');
+  const [selectedApplicationId, setSelectedApplicationId] = useState<string>('all');
+  const [activeCategory, setActiveCategory] = useState<'all' | 'application-details' | 'regulatory' | 'sboms' | 'attestation'>('all');
   const [includeHashes, setIncludeHashes] = useState<boolean>(true);
   const [includeVex, setIncludeVex] = useState<boolean>(true);
   const [includeLicenses, setIncludeLicenses] = useState<boolean>(true);
@@ -41,42 +48,53 @@ export const ExportCenter: React.FC = () => {
   const [previewTableRows, setPreviewTableRows] = useState<{ [key: string]: string }[]>([]);
   const [copied, setCopied] = useState(false);
 
-  // Filtered project list
-  const activeProjects: Project[] = useMemo(() => {
-    if (selectedProjectId === 'all') return projects;
-    return projects.filter((p) => p.id === selectedProjectId);
-  }, [projects, selectedProjectId]);
+  const visibleApplications: Application[] = useMemo(() => {
+    if (showDecommissioned) return projects;
+    return projects.filter((p) => (p.lifecycleStatus || 'Active').toLowerCase() !== 'decommissioned');
+  }, [projects, showDecommissioned]);
+
+  // Filtered application list
+  const activeApplications: Application[] = useMemo(() => {
+    if (selectedApplicationId === 'all') return visibleApplications;
+    return visibleApplications.filter((p) => p.id === selectedApplicationId);
+  }, [visibleApplications, selectedApplicationId]);
 
   // Filtered components
   const activeComponents: SBOMComponent[] = useMemo(() => {
-    if (selectedProjectId === 'all') return components;
-    const target = projects.find((p) => p.id === selectedProjectId);
-    if (!target) return components;
-    return components.filter(
-      (c) =>
-        c.project.toLowerCase().includes(target.name.toLowerCase()) ||
-        target.name.toLowerCase().includes(c.project.toLowerCase())
-    );
-  }, [components, projects, selectedProjectId]);
+    if (selectedApplicationId === 'all') {
+      if (showDecommissioned) return components;
+      const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
+      return components.filter((c) => {
+        const appName = (c.application || c.project || '').trim().toLowerCase();
+        return !appName || activeNames.has(appName);
+      });
+    }
+    const target = visibleApplications.find((p) => p.id === selectedApplicationId);
+    if (!target) return [];
+    return components.filter((c) => matchesTargetApplication(c.application || c.project, target.name));
+  }, [components, visibleApplications, selectedApplicationId, showDecommissioned]);
 
   // Filtered vulnerabilities
   const activeVulns: Vulnerability[] = useMemo(() => {
-    if (selectedProjectId === 'all') return vulnerabilities;
-    const target = projects.find((p) => p.id === selectedProjectId);
-    if (!target) return vulnerabilities;
-    return vulnerabilities.filter(
-      (v) =>
-        v.project.toLowerCase().includes(target.name.toLowerCase()) ||
-        target.name.toLowerCase().includes(v.project.toLowerCase())
-    );
-  }, [vulnerabilities, projects, selectedProjectId]);
+    if (selectedApplicationId === 'all') {
+      if (showDecommissioned) return vulnerabilities;
+      const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
+      return vulnerabilities.filter((v) => {
+        const appName = (v.project || v.application || '').trim().toLowerCase();
+        return !appName || activeNames.has(appName);
+      });
+    }
+    const target = visibleApplications.find((p) => p.id === selectedApplicationId);
+    if (!target) return [];
+    return vulnerabilities.filter((v) => matchesTargetApplication(v.project || v.application, target.name));
+  }, [vulnerabilities, visibleApplications, selectedApplicationId, showDecommissioned]);
 
-  // Selected project display label
-  const selectedProjectLabel = useMemo(() => {
-    if (selectedProjectId === 'all') return 'All Projects / Overall Portfolio';
-    const p = projects.find((proj) => proj.id === selectedProjectId);
-    return p ? `${p.name} (${p.version})` : 'Selected Project';
-  }, [projects, selectedProjectId]);
+  // Selected application display label
+  const selectedApplicationLabel = useMemo(() => {
+    if (selectedApplicationId === 'all') return 'All Applications / Overall Portfolio';
+    const p = visibleApplications.find((app) => app.id === selectedApplicationId);
+    return p ? `${p.name}${p.version ? ` (${p.version})` : ''}` : 'Selected Application';
+  }, [visibleApplications, selectedApplicationId]);
 
   // Trigger file download helper
   const triggerDownload = (fileName: string, content: string, mimeType: string) => {
@@ -100,9 +118,9 @@ export const ExportCenter: React.FC = () => {
   // 1. Overall Project Details CSV
   const handleExportProjectDetailsCSV = () => {
     const headers = [
-      'Project ID',
+      'Application ID',
       'Application Name',
-      'Service Component',
+      'Module / Service',
       'Version',
       'Risk Level',
       'Risk Score',
@@ -119,7 +137,7 @@ export const ExportCenter: React.FC = () => {
       'Tags',
     ];
 
-    const projectRows = activeProjects.map((p) => [
+    const projectRows = activeApplications.map((p) => [
       `"${p.id}"`,
       `"${p.name}"`,
       `"${p.component}"`,
@@ -144,7 +162,7 @@ export const ExportCenter: React.FC = () => {
       'Component ID',
       'Package Name',
       'Version',
-      'Associated Project',
+      'Associated Application',
       'Ecosystem',
       'License',
       'Trust Score',
@@ -175,13 +193,13 @@ export const ExportCenter: React.FC = () => {
     ]);
 
     const csvContent = [
-      '# SQUAD1 SBOM PLATFORM - OVERALL PROJECT DETAILS EXPORT',
+      '# SQUAD1 SBOM PLATFORM - OVERALL APPLICATION DETAILS EXPORT',
       `# Export Timestamp: ${new Date().toISOString()}`,
-      `# Scope: ${selectedProjectLabel}`,
-      `# Total Projects: ${activeProjects.length}`,
+      `# Scope: ${selectedApplicationLabel}`,
+      `# Total Applications: ${activeApplications.length}`,
       `# Total Components: ${activeComponents.length}`,
       '',
-      '=== SECTION 1: PROJECT PORTFOLIO & AUDIT METRICS ===',
+      '=== SECTION 1: APPLICATION PORTFOLIO & AUDIT METRICS ===',
       headers.join(','),
       ...projectRows.map((r) => r.join(',')),
       '',
@@ -191,9 +209,9 @@ export const ExportCenter: React.FC = () => {
     ].join('\n');
 
     const fileName =
-      selectedProjectId === 'all'
-        ? `squad1-overall-project-details-${new Date().toISOString().slice(0, 10)}.csv`
-        : `squad1-${activeProjects[0]?.name || 'project'}-details.csv`;
+      selectedApplicationId === 'all'
+        ? `squad1-overall-application-details-${new Date().toISOString().slice(0, 10)}.csv`
+        : `squad1-${activeApplications[0]?.name || 'application'}-details.csv`;
 
     triggerDownload(fileName, csvContent, 'text/csv;charset=utf-8;');
   };
@@ -205,20 +223,20 @@ export const ExportCenter: React.FC = () => {
         platform: 'SQUAD1 SBOM Security Intelligence',
         version: 'v2.4.0',
         exportDate: new Date().toISOString(),
-        scope: selectedProjectLabel,
-        totalProjects: activeProjects.length,
+        scope: selectedApplicationLabel,
+        totalApplications: activeApplications.length,
         totalComponents: activeComponents.length,
         totalVulnerabilities: activeVulns.length,
       },
       portfolioSummary: {
-        criticalCount: activeProjects.reduce((sum, p) => sum + p.criticalCount, 0),
-        highCount: activeProjects.reduce((sum, p) => sum + p.highCount, 0),
-        mediumCount: activeProjects.reduce((sum, p) => sum + p.mediumCount, 0),
-        lowCount: activeProjects.reduce((sum, p) => sum + p.lowCount, 0),
+        criticalCount: activeApplications.reduce((sum, p) => sum + p.criticalCount, 0),
+        highCount: activeApplications.reduce((sum, p) => sum + p.highCount, 0),
+        mediumCount: activeApplications.reduce((sum, p) => sum + p.mediumCount, 0),
+        lowCount: activeApplications.reduce((sum, p) => sum + p.lowCount, 0),
         averageComplianceScore:
-          (activeProjects.reduce((sum, p) => sum + p.complianceScore, 0) / (activeProjects.length || 1)).toFixed(1) + '%',
+          (activeApplications.reduce((sum, p) => sum + p.complianceScore, 0) / (activeApplications.length || 1)).toFixed(1) + '%',
       },
-      projects: activeProjects.map((p) => ({
+      projects: activeApplications.map((p) => ({
         ...p,
         componentsSummary: {
           total: p.componentsCount,
@@ -258,9 +276,9 @@ export const ExportCenter: React.FC = () => {
     };
 
     const fileName =
-      selectedProjectId === 'all'
-        ? `squad1-overall-project-portfolio-${new Date().toISOString().slice(0, 10)}.json`
-        : `squad1-${activeProjects[0]?.name || 'project'}-full-export.json`;
+      selectedApplicationId === 'all'
+        ? `squad1-overall-application-portfolio-${new Date().toISOString().slice(0, 10)}.json`
+        : `squad1-${activeApplications[0]?.name || 'application'}-full-export.json`;
 
     triggerDownload(fileName, JSON.stringify(data, null, 2), 'application/json');
   };
@@ -338,7 +356,7 @@ export const ExportCenter: React.FC = () => {
       '# GOVERNMENT OF INDIA - CYBER EMERGENCY RESPONSE TEAM (CERT-In)',
       '# MANDATORY CYBER SECURITY DIRECTIVES UNDER SECTION 70B OF IT ACT 2000',
       `# Annexure-I 28-Column Software Supply Chain Matrix`,
-      `# Generated For: ${selectedProjectLabel}`,
+      `# Generated For: ${selectedApplicationLabel}`,
       `# Date: ${new Date().toISOString()}`,
       '',
       certInHeaders.join(','),
@@ -346,7 +364,7 @@ export const ExportCenter: React.FC = () => {
     ].join('\n');
 
     triggerDownload(
-      `CERT-In-28-Column-Matrix-${selectedProjectId === 'all' ? 'All-Projects' : activeProjects[0]?.name || 'project'}.csv`,
+      `CERT-In-28-Column-Matrix-${selectedApplicationId === 'all' ? 'All-Applications' : activeApplications[0]?.name || 'application'}.csv`,
       csvContent,
       'text/csv;charset=utf-8;'
     );
@@ -357,7 +375,7 @@ export const ExportCenter: React.FC = () => {
     const cdx = {
       bomFormat: 'CycloneDX',
       specVersion: '1.5',
-      serialNumber: `urn:uuid:squad1-${selectedProjectId}-${Date.now()}`,
+      serialNumber: `urn:uuid:squad1-${selectedApplicationId}-${Date.now()}`,
       version: 1,
       metadata: {
         timestamp: new Date().toISOString(),
@@ -369,9 +387,9 @@ export const ExportCenter: React.FC = () => {
           },
         ],
         component: {
-          name: selectedProjectId === 'all' ? 'SQUAD1 Enterprise Portfolio' : activeProjects[0]?.name,
+          name: selectedApplicationId === 'all' ? 'SQUAD1 Enterprise Portfolio' : activeApplications[0]?.name,
           type: 'application',
-          version: activeProjects[0]?.version || '1.0.0',
+          version: activeApplications[0]?.version || '1.0.0',
           description: 'Production Software Bill of Materials',
         },
       },
@@ -436,7 +454,7 @@ export const ExportCenter: React.FC = () => {
     };
 
     triggerDownload(
-      `cyclonedx-1.5-${selectedProjectId === 'all' ? 'portfolio' : activeProjects[0]?.name || 'sbom'}.json`,
+      `cyclonedx-1.5-${selectedApplicationId === 'all' ? 'portfolio' : activeApplications[0]?.name || 'sbom'}.json`,
       JSON.stringify(cdx, null, 2),
       'application/json'
     );
@@ -448,8 +466,8 @@ export const ExportCenter: React.FC = () => {
       spdxVersion: 'SPDX-2.3',
       dataLicense: 'CC0-1.0',
       SPDXID: 'SPDXRef-DOCUMENT',
-      name: selectedProjectId === 'all' ? 'SQUAD1-Portfolio-SBOM' : activeProjects[0]?.name,
-      documentNamespace: `https://squad1.io/spdx/doc-${selectedProjectId}-${Date.now()}`,
+      name: selectedApplicationId === 'all' ? 'SQUAD1-Portfolio-SBOM' : activeApplications[0]?.name,
+      documentNamespace: `https://squad1.io/spdx/doc-${selectedApplicationId}-${Date.now()}`,
       creationInfo: {
         creators: ['Tool: SQUAD1 SBOM Engine v2.4.0', 'Organization: Security Architecture Team'],
         created: new Date().toISOString(),
@@ -488,7 +506,7 @@ export const ExportCenter: React.FC = () => {
     };
 
     triggerDownload(
-      `spdx-2.3-${selectedProjectId === 'all' ? 'portfolio' : activeProjects[0]?.name || 'sbom'}.spdx.json`,
+      `spdx-2.3-${selectedApplicationId === 'all' ? 'portfolio' : activeApplications[0]?.name || 'sbom'}.spdx.json`,
       JSON.stringify(spdxDoc, null, 2),
       'application/json'
     );
@@ -530,7 +548,7 @@ export const ExportCenter: React.FC = () => {
     };
 
     triggerDownload(
-      `openvex-statement-${selectedProjectId === 'all' ? 'portfolio' : activeProjects[0]?.name || 'vex'}.json`,
+      `openvex-statement-${selectedApplicationId === 'all' ? 'portfolio' : activeApplications[0]?.name || 'vex'}.json`,
       JSON.stringify(vexDoc, null, 2),
       'application/json'
     );
@@ -541,7 +559,7 @@ export const ExportCenter: React.FC = () => {
     const craDossier = [
       '# EUROPEAN UNION CYBER RESILIENCE ACT (CRA) - REGULATORY DOSSIER',
       `# Document Ref: CRA-ANNEX-I-EU-SQUAD1-${Date.now()}`,
-      `# Scope: ${selectedProjectLabel}`,
+      `# Scope: ${selectedApplicationLabel}`,
       `# Audit Date: ${new Date().toUTCString()}`,
       '',
       '## 1. ESSENTIAL CYBERSECURITY REQUIREMENTS (Annex I, Part I)',
@@ -551,16 +569,16 @@ export const ExportCenter: React.FC = () => {
       '1.4 Incident Reporting Mandate: 24-hour early warning system active with automated ENISA/CSIRT alerts.',
       '',
       '## 2. PORTFOLIO SECURITY METRICS',
-      `- Total Target Projects Evaluated: ${activeProjects.length}`,
+      `- Total Target Applications Evaluated: ${activeApplications.length}`,
       `- Total Software Dependencies: ${activeComponents.length}`,
       `- Identified Vulnerabilities: ${activeVulns.length}`,
       `- Critical Severity CVEs: ${activeVulns.filter((v) => v.severity === 'Critical').length}`,
       `- High Severity CVEs: ${activeVulns.filter((v) => v.severity === 'High').length}`,
       '',
       '## 3. IDENTIFIED COMPONENT INVENTORY & COMPLIANCE SUMMARY',
-      ...activeProjects.map(
+      ...activeApplications.map(
         (p) =>
-          `### Project: ${p.name} (${p.version})\n- Component: ${p.component}\n- Compliance Score: ${p.complianceScore}%\n- Risk Level: ${p.riskLevel}\n- Components Monitored: ${p.componentsCount}\n- Critical: ${p.criticalCount} | High: ${p.highCount}\n`
+          `### Application: ${p.name} (${p.version})\n- Module: ${p.component}\n- Compliance Score: ${p.complianceScore}%\n- Risk Level: ${p.riskLevel}\n- Components Monitored: ${p.componentsCount}\n- Critical: ${p.criticalCount} | High: ${p.highCount}\n`
       ),
       '',
       '## 4. CONFORMITY ASSESSMENT DECLARATION',
@@ -570,7 +588,7 @@ export const ExportCenter: React.FC = () => {
     ].join('\n');
 
     triggerDownload(
-      `EU-CRA-Annex-I-Dossier-${selectedProjectId === 'all' ? 'Portfolio' : activeProjects[0]?.name || 'project'}.md`,
+      `EU-CRA-Annex-I-Dossier-${selectedApplicationId === 'all' ? 'Portfolio' : activeApplications[0]?.name || 'application'}.md`,
       craDossier,
       'text/markdown;charset=utf-8;'
     );
@@ -581,7 +599,7 @@ export const ExportCenter: React.FC = () => {
     const attestation = {
       _type: 'https://in-toto.io/Statement/v0.1',
       predicateType: 'https://slsa.dev/provenance/v0.2',
-      subject: activeProjects.map((p) => ({
+      subject: activeApplications.map((p) => ({
         name: p.name,
         digest: {
           sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
@@ -624,7 +642,7 @@ export const ExportCenter: React.FC = () => {
     };
 
     triggerDownload(
-      `in-toto-attestation-${selectedProjectId === 'all' ? 'portfolio' : activeProjects[0]?.name || 'project'}.json`,
+      `in-toto-attestation-${selectedApplicationId === 'all' ? 'portfolio' : activeApplications[0]?.name || 'application'}.json`,
       JSON.stringify(attestation, null, 2),
       'application/json'
     );
@@ -636,10 +654,10 @@ export const ExportCenter: React.FC = () => {
       bundleVersion: '1.0.0',
       generatedAt: new Date().toISOString(),
       platform: 'SQUAD1 Security Platform',
-      targetScope: selectedProjectLabel,
+      targetScope: selectedApplicationLabel,
       manifest: [
-        'overall-project-details.csv',
-        'overall-project-details.json',
+        'overall-application-details.csv',
+        'overall-application-details.json',
         'cert-in-28-column-matrix.csv',
         'cyclonedx-1.5-sbom.json',
         'spdx-2.3-sbom.json',
@@ -649,17 +667,17 @@ export const ExportCenter: React.FC = () => {
         'checksums.sha256',
       ],
       portfolioSummary: {
-        totalProjects: activeProjects.length,
+        totalApplications: activeApplications.length,
         totalComponents: activeComponents.length,
         totalVulnerabilities: activeVulns.length,
       },
-      projects: activeProjects,
+      applications: activeApplications,
       componentsSample: activeComponents.slice(0, 20),
       vulnerabilities: activeVulns,
     };
 
     triggerDownload(
-      `squad1-complete-release-bundle-${selectedProjectId === 'all' ? 'portfolio' : activeProjects[0]?.name || 'project'}.json`,
+      `squad1-complete-release-bundle-${selectedApplicationId === 'all' ? 'portfolio' : activeApplications[0]?.name || 'application'}.json`,
       JSON.stringify(bundlePackage, null, 2),
       'application/json'
     );
@@ -699,14 +717,14 @@ export const ExportCenter: React.FC = () => {
               <Folder className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 shrink-0">Scope:</span>
               <select
-                value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
+                value={selectedApplicationId}
+                onChange={(e) => setSelectedApplicationId(e.target.value)}
                 className="text-xs font-semibold bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none cursor-pointer pr-1"
               >
-                <option value="all">All Projects / Overall Portfolio</option>
-                {projects.map((p) => (
+                <option value="all">All Applications / Overall Portfolio</option>
+                {visibleApplications.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.version})
+                    {p.name}{p.version ? ` (${p.version})` : ''}
                   </option>
                 ))}
               </select>
@@ -714,7 +732,7 @@ export const ExportCenter: React.FC = () => {
 
             <button
               onClick={() => {
-                setSelectedProjectId('all');
+                setSelectedApplicationId('all');
                 setActiveCategory('all');
               }}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs transition-colors cursor-pointer shrink-0"
@@ -729,9 +747,9 @@ export const ExportCenter: React.FC = () => {
         {/* Metric Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-gray-100 dark:border-gray-800">
           <div className="p-3 bg-gray-50/70 dark:bg-gray-800/40 rounded-lg border border-gray-100 dark:border-gray-800">
-            <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Scoped Projects</span>
-            <div className="text-xl font-black text-gray-900 dark:text-white font-mono">{activeProjects.length === 0 ? '0' : activeProjects.length}</div>
-            <span className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold">{selectedProjectLabel}</span>
+            <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Scoped Applications</span>
+            <div className="text-xl font-black text-gray-900 dark:text-white font-mono">{activeApplications.length === 0 ? '0' : activeApplications.length}</div>
+            <span className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold">{selectedApplicationLabel}</span>
           </div>
 
           <div className="p-3 bg-gray-50/70 dark:bg-gray-800/40 rounded-lg border border-gray-100 dark:border-gray-800">
@@ -751,7 +769,7 @@ export const ExportCenter: React.FC = () => {
           <div className="p-3 bg-gray-50/70 dark:bg-gray-800/40 rounded-lg border border-gray-100 dark:border-gray-800">
             <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">Overall Compliance</span>
             <div className="text-xl font-black text-gray-900 dark:text-white font-mono">
-              {activeProjects.length === 0 ? '0.0%' : (activeProjects.reduce((s, p) => s + p.complianceScore, 0) / (activeProjects.length || 1)).toFixed(1) + '%'}
+              {activeApplications.length === 0 ? '0.0%' : (activeApplications.reduce((s, p) => s + p.complianceScore, 0) / (activeApplications.length || 1)).toFixed(1) + '%'}
             </div>
             <span className="text-[10px] text-emerald-600 font-semibold">CERT-In & CRA Ready</span>
           </div>
@@ -761,7 +779,7 @@ export const ExportCenter: React.FC = () => {
       <div className="flex items-center gap-2 border-b border-gray-200 dark:border-gray-800 pb-2 overflow-x-auto">
         {[
           { id: 'all', label: 'All Export Packages' },
-          { id: 'project-details', label: 'Project Portfolio Details' },
+          { id: 'application-details', label: 'Application Portfolio Details' },
           { id: 'regulatory', label: 'Regulatory Compliance' },
           { id: 'sboms', label: 'Standard SBOMs (SPDX / CDX)' },
           { id: 'attestation', label: 'Attestations & Archives' },
@@ -856,7 +874,7 @@ export const ExportCenter: React.FC = () => {
                     {
                       bomFormat: 'CycloneDX',
                       specVersion: '1.5',
-                      metadata: { component: { name: selectedProjectLabel } },
+                      metadata: { component: { name: selectedApplicationLabel } },
                       components: activeComponents.slice(0, 3).map((c) => ({
                         name: c.name,
                         version: c.version,
@@ -910,7 +928,7 @@ export const ExportCenter: React.FC = () => {
                     {
                       spdxVersion: 'SPDX-2.3',
                       dataLicense: 'CC0-1.0',
-                      name: selectedProjectLabel,
+                      name: selectedApplicationLabel,
                       packages: activeComponents.slice(0, 3).map((c) => ({
                         name: c.name,
                         versionInfo: c.version,
@@ -1012,7 +1030,7 @@ export const ExportCenter: React.FC = () => {
             <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
               <button
                 onClick={() => {
-                  const sampleText = `# EU CRA ANNEX I DOSSIER\nScope: ${selectedProjectLabel}\nEssential Cybersecurity Requirements Verified: 100%\nTotal Dependencies: ${activeComponents.length}`;
+                  const sampleText = `# EU CRA ANNEX I DOSSIER\nScope: ${selectedApplicationLabel}\nEssential Cybersecurity Requirements Verified: 100%\nTotal Dependencies: ${activeComponents.length}`;
                   openPreview('EU CRA Dossier Preview', sampleText, 'code');
                 }}
                 className="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 flex items-center gap-1 cursor-pointer"
@@ -1032,7 +1050,7 @@ export const ExportCenter: React.FC = () => {
         )}
 
         {/* Card 6: In-Toto / Cosign Attestation */}
-        {(activeCategory === 'all' || activeCategory === 'attestation') && (
+        {(activeCategory === 'all' || activeCategory === 'application-details' || activeCategory === 'attestation') && (
           <div className="bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-800 rounded-xl p-4 flex flex-col justify-between shadow-2xs hover:border-gray-300 dark:hover:border-gray-700 transition-all">
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -1082,7 +1100,7 @@ export const ExportCenter: React.FC = () => {
         )}
 
         {/* Card 7: Complete Multi-File Release Bundle */}
-        {(activeCategory === 'all' || activeCategory === 'attestation') && (
+        {(activeCategory === 'all' || activeCategory === 'application-details' || activeCategory === 'attestation') && (
           <div className="bg-white dark:bg-[#111827] border-2 border-blue-600/30 dark:border-blue-500/40 rounded-xl p-4 flex flex-col justify-between shadow-xs bg-blue-50/20 dark:bg-blue-950/10">
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -1093,16 +1111,16 @@ export const ExportCenter: React.FC = () => {
                 <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 font-bold">Complete Bundle</span>
               </div>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                Complete Project Release Package
+                Complete Application Release Package
               </h3>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">
-                Multi-artifact release archive containing Project Details, CycloneDX, SPDX, CERT-In matrix, OpenVEX, and attestation signatures.
+                Multi-artifact release archive containing Application Details, CycloneDX, SPDX, CERT-In matrix, OpenVEX, and attestation signatures.
               </p>
             </div>
 
             <div className="mt-4 pt-3 border-t border-gray-200 dark:border-gray-800 flex items-center justify-between gap-2">
               <span className="text-[11px] text-gray-500 dark:text-gray-400 font-medium">
-                {activeProjects.length} Projects | {activeComponents.length} Pkgs
+                {activeApplications.length} Applications | {activeComponents.length} Pkgs
               </span>
               <button
                 onClick={handleExportCompleteBundle}

@@ -1,11 +1,11 @@
 -- ============================================================================
--- S-BOM Database Schema (Latest Production Schema - Baseline 012)
+-- S-BOM Database Schema (Latest Production Schema - Baseline 013)
 -- ============================================================================
 -- Project:        Software Bill of Materials (S-BOM) Management Platform
 -- File:           S-BOM_update.sql
 -- Compatibility:  PostgreSQL 14, 15, 16, 17, 18+
 -- Description:    Comprehensive, cleanly formatted single SQL file containing
---                 the complete and latest relational schema (migrations 001–012),
+--                 the complete and latest relational schema (migrations 001–013),
 --                 helper & trigger functions, table constraints, foreign key
 --                 relationships, performance & deduplication indexes,
 --                 documentation comments, and migration baseline.
@@ -182,10 +182,6 @@ BEFORE INSERT ON applications
 FOR EACH ROW
 EXECUTE FUNCTION generate_next_readable_app_id();
 
--- Backward-compatible view for legacy queries expecting 'projects'
-CREATE OR REPLACE VIEW projects AS
-    SELECT * FROM applications;
-
 -- Table 3: modules (formerly applications)
 -- Microservice, service, or sub-module that belongs to one application.
 CREATE TABLE modules (
@@ -271,9 +267,10 @@ CREATE TABLE credentials (
 CREATE TABLE scans (
     id                      TEXT PRIMARY KEY DEFAULT (gen_random_uuid())::text,
     organization_id         TEXT NOT NULL,
-    project_id              TEXT NOT NULL DEFAULT '',
     application_id          TEXT NOT NULL DEFAULT '',
     application_name        TEXT NOT NULL DEFAULT '',
+    module_id               TEXT NOT NULL DEFAULT '',
+    module_name             TEXT NOT NULL DEFAULT '',
     application_version     TEXT NOT NULL DEFAULT '',
     description             TEXT NOT NULL DEFAULT '',
     version_strategy        TEXT NOT NULL DEFAULT '',
@@ -295,8 +292,8 @@ CREATE TABLE scans (
     bulk_invalid_rows       INTEGER NOT NULL DEFAULT 0,
     bulk_errors             TEXT,
     sbom_id                 TEXT,
-    catalog_project_id      TEXT,
     catalog_application_id  TEXT,
+    catalog_module_id       TEXT,
     repository_url          TEXT NOT NULL DEFAULT '',
     branch                  TEXT NOT NULL DEFAULT '',
     job_status              TEXT NOT NULL DEFAULT '',
@@ -321,11 +318,13 @@ CREATE TABLE scans (
 CREATE TABLE sboms (
     id                      TEXT PRIMARY KEY DEFAULT (gen_random_uuid())::text,
     organization_id         TEXT NOT NULL,
-    project_id              TEXT NOT NULL DEFAULT '',
     application_id          TEXT NOT NULL DEFAULT '',
+    application_name        TEXT NOT NULL DEFAULT '',
+    module_id               TEXT NOT NULL DEFAULT '',
+    module_name             TEXT NOT NULL DEFAULT '',
     scan_id                 TEXT NOT NULL,
-    catalog_project_id      TEXT,
     catalog_application_id  TEXT,
+    catalog_module_id       TEXT,
     bom_type                TEXT NOT NULL DEFAULT 'cyclonedx',
     application_version     TEXT NOT NULL DEFAULT '',
     version_strategy        TEXT NOT NULL DEFAULT '',
@@ -439,7 +438,6 @@ CREATE TABLE vulnerability_triage (
     id                  TEXT PRIMARY KEY,
     organization_id     TEXT NOT NULL DEFAULT 'default',
     vulnerability_key   TEXT NOT NULL,
-    project_name        TEXT NOT NULL DEFAULT '',
     application_name    TEXT NOT NULL DEFAULT '',
     module_name         TEXT NOT NULL DEFAULT '',
     status              TEXT NOT NULL DEFAULT 'Open',
@@ -448,8 +446,8 @@ CREATE TABLE vulnerability_triage (
     owner               TEXT NOT NULL DEFAULT '',
     justification       TEXT NOT NULL DEFAULT '',
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT vulnerability_triage_organization_id_vulnerability_key_proj_key
-        UNIQUE (organization_id, vulnerability_key, project_name, application_name)
+    CONSTRAINT vulnerability_triage_org_vuln_app_mod_key
+        UNIQUE (organization_id, vulnerability_key, application_name, module_name)
 );
 
 -- Table 13: audit_logs
@@ -535,14 +533,14 @@ ALTER TABLE scans
     ON DELETE CASCADE;
 
 ALTER TABLE scans
-    ADD CONSTRAINT fk_scans_catalog_project
-    FOREIGN KEY (catalog_project_id, organization_id)
+    ADD CONSTRAINT fk_scans_catalog_application
+    FOREIGN KEY (catalog_application_id, organization_id)
     REFERENCES applications(id, organization_id)
     ON DELETE RESTRICT;
 
 ALTER TABLE scans
-    ADD CONSTRAINT fk_scans_catalog_application
-    FOREIGN KEY (catalog_application_id, catalog_project_id, organization_id)
+    ADD CONSTRAINT fk_scans_catalog_module
+    FOREIGN KEY (catalog_module_id, catalog_application_id, organization_id)
     REFERENCES modules(id, application_id, organization_id)
     ON DELETE RESTRICT;
 
@@ -566,14 +564,14 @@ ALTER TABLE sboms
     ON DELETE CASCADE;
 
 ALTER TABLE sboms
-    ADD CONSTRAINT fk_sboms_catalog_project
-    FOREIGN KEY (catalog_project_id, organization_id)
+    ADD CONSTRAINT fk_sboms_catalog_application
+    FOREIGN KEY (catalog_application_id, organization_id)
     REFERENCES applications(id, organization_id)
     ON DELETE RESTRICT;
 
 ALTER TABLE sboms
-    ADD CONSTRAINT fk_sboms_catalog_application
-    FOREIGN KEY (catalog_application_id, catalog_project_id, organization_id)
+    ADD CONSTRAINT fk_sboms_catalog_module
+    FOREIGN KEY (catalog_module_id, catalog_application_id, organization_id)
     REFERENCES modules(id, application_id, organization_id)
     ON DELETE RESTRICT;
 
@@ -609,7 +607,7 @@ ALTER TABLE findings
 -- ----------------------------------------------------------------------------
 
 -- Applications
-CREATE INDEX idx_projects_organization
+CREATE INDEX idx_applications_organization
     ON applications USING btree (organization_id, name);
 
 CREATE UNIQUE INDEX idx_applications_org_readable_id
@@ -657,6 +655,9 @@ CREATE INDEX idx_scans_bulk
 -- SBOMs
 CREATE INDEX idx_sboms_application
     ON sboms USING btree (application_id, generated_at DESC);
+
+CREATE INDEX idx_sboms_application_module
+    ON sboms USING btree (application_id, module_id, generated_at DESC);
 
 CREATE INDEX idx_sboms_scan
     ON sboms USING btree (scan_id);
@@ -711,7 +712,6 @@ CREATE INDEX idx_audit_logs_org_scan
 COMMENT ON TABLE organizations IS 'Tenant. Applications, scans, and credentials belong to one organization.';
 COMMENT ON TABLE applications IS 'Application catalog for one organization (formerly projects).';
 COMMENT ON TABLE modules IS 'Module or service that belongs to one application (formerly applications).';
-COMMENT ON VIEW projects IS 'Backward-compatible view aliasing applications for legacy queries.';
 COMMENT ON TABLE inventory_components IS 'Package tracked on an application module in the software inventory.';
 COMMENT ON TABLE inventory_change_log IS 'Audit log tracking manual inventory additions/removals and vulnerability status changes.';
 COMMENT ON TABLE credentials IS 'Git credential and its encrypted secret.';
@@ -741,7 +741,8 @@ INSERT INTO schema_migrations (version, applied_at) VALUES
     ('009_inventory_schema_and_table_renames.up.sql', CURRENT_TIMESTAMP),
     ('010_baseline_improvements.up.sql', CURRENT_TIMESTAMP),
     ('011_audit_logs.up.sql', CURRENT_TIMESTAMP),
-    ('012_two_way_usage_and_version.up.sql', CURRENT_TIMESTAMP)
+    ('012_two_way_usage_and_version.up.sql', CURRENT_TIMESTAMP),
+    ('013_application_module_standardization.up.sql', CURRENT_TIMESTAMP)
 ON CONFLICT (version) DO NOTHING;
 
 -- ----------------------------------------------------------------------------

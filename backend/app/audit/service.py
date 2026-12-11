@@ -470,13 +470,13 @@ def list_cve_history(
             t_clauses = ["organization_id = ?", "UPPER(vulnerability_key) = ?"]
             t_params: list[Any] = [org_id, clean_cve]
             if proj:
-                t_clauses.append("LOWER(project_name) = LOWER(?)")
+                t_clauses.append("LOWER(application_name) = LOWER(?)")
                 t_params.append(proj)
             if mod and mod.lower() != proj.lower():
-                t_clauses.append("(LOWER(application_name) = LOWER(?) OR application_name = '')")
+                t_clauses.append("(LOWER(module_name) = LOWER(?) OR module_name = '')")
                 t_params.append(mod)
             t_rows = db.execute(
-                f"""SELECT id, project_name, application_name, status, owner, justification, updated_at
+                f"""SELECT id, application_name, module_name, status, owner, justification, updated_at
                     FROM vulnerability_triage
                     WHERE {' AND '.join(t_clauses)}
                     ORDER BY updated_at DESC""",
@@ -504,8 +504,8 @@ def list_cve_history(
                         "entity_id": clean_cve,
                         "application_id": "",
                         "module_id": "",
-                        "application_name": tr["project_name"] or proj,
-                        "module_name": tr["application_name"] or mod,
+                        "application_name": tr["application_name"] or proj,
+                        "module_name": tr["module_name"] or mod,
                         "scan_id": "",
                         "actor": "SYSTEM" if is_auto else (own or "admin"),
                         "previous_status": "Open",
@@ -522,13 +522,15 @@ def list_cve_history(
         f_clauses = ["sb.organization_id = ?", "UPPER(v.vulnerability_key) = ?"]
         f_params: list[Any] = [org_id, clean_cve]
         if proj:
-            f_clauses.append("LOWER(sb.project_id) = LOWER(?)")
-            f_params.append(proj)
+            f_clauses.append("(LOWER(sb.application_name) = LOWER(?) OR LOWER(sb.application_id) = LOWER(?))")
+            f_params.extend([proj, proj])
         if mod and mod.lower() != proj.lower():
-            f_clauses.append("LOWER(sb.application_id) = LOWER(?)")
-            f_params.append(mod)
+            f_clauses.append("(LOWER(sb.module_name) = LOWER(?) OR LOWER(sb.module_id) = LOWER(?))")
+            f_params.extend([mod, mod])
         det_rows = db.execute(
-            f"""SELECT DISTINCT sb.scan_id, sb.project_id, sb.application_id,
+            f"""SELECT DISTINCT sb.scan_id,
+                                COALESCE(NULLIF(sb.application_name, ''), sb.application_id) AS application_name,
+                                COALESCE(NULLIF(sb.module_name, ''), sb.module_id) AS module_name,
                                 sb.application_version, sb.generated_at,
                                 sc.name AS comp_name, sc.version AS comp_version
                 FROM findings f
@@ -557,13 +559,13 @@ def list_cve_history(
                     "entity_id": clean_cve,
                     "application_id": "",
                     "module_id": "",
-                    "application_name": r["project_id"] or "",
-                    "module_name": r["application_id"] or "",
+                    "application_name": r["application_name"] or "",
+                    "module_name": r["module_name"] or "",
                     "scan_id": sid,
                     "actor": "SYSTEM",
                     "previous_status": "",
                     "new_status": "Open",
-                    "summary": f"{clean_cve} detected in {comp_label or r['project_id']}",
+                    "summary": f"{clean_cve} detected in {comp_label or r['application_name']}",
                     "reason": f"Detected during scan {ver}",
                     "source": "Scan",
                     "metadata": {"scan_version": ver},

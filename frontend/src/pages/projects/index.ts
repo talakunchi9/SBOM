@@ -1,1 +1,0 @@
-export { ProjectsMicroservices } from './ProjectsMicroservices';

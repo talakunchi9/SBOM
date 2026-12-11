@@ -56,7 +56,7 @@ def _stamp(value) -> str:
 def _cyclonedx(snap: dict) -> bytes:
     components = []
     by_id = {}
-    root_name = snap.get("application_id") or snap.get("project_id") or "application"
+    root_name = snap.get("module_name") or snap.get("module_id") or snap.get("application_name") or snap.get("application_id") or "application"
     root_version = snap.get("application_version") or "1.0.0"
     root_ref = f"root-{root_name}"
 
@@ -194,7 +194,7 @@ def _spdx_id(name: str, version: str, index: int) -> str:
 
 def _spdx(snap: dict) -> bytes:
     root_id = "SPDXRef-Package-Root"
-    root_name = _or(snap.get("application_id") or snap.get("project_id"), "root")
+    root_name = _or(snap.get("module_name") or snap.get("module_id") or snap.get("application_name") or snap.get("application_id"), "root")
     root_ver = _or(snap.get("application_version"), "1.0.0")
     packages = [
         {
@@ -338,8 +338,8 @@ def _csv(snap: dict) -> bytes:
         )
         writer.writerow(
             [
-                snap.get("project_id") or "",
-                snap.get("application_id") or "",
+                snap.get("application_name") or snap.get("application_id") or "",
+                snap.get("module_name") or snap.get("module_id") or "",
                 snap.get("application_version") or "",
                 snap.get("business_owner") or "",
                 snap.get("technical_owner") or "",
@@ -434,8 +434,8 @@ def _xlsx(snap: dict) -> bytes:
 
 def _row(snap, comp, vuln, sev, cvss, fixed, first, status):
     return [
-        snap.get("project_id") or "",
-        snap.get("application_id") or "",
+        snap.get("application_name") or snap.get("application_id") or "",
+        snap.get("module_name") or snap.get("module_id") or "",
         snap.get("application_version") or "",
         snap.get("repository_url") or "",
         snap.get("commit_sha") or "",

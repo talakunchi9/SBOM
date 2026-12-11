@@ -7,21 +7,22 @@ from fastapi import APIRouter, Request
 from app.api.common import envelope, error_response, org_from_request, rid_from_request
 from app.audit.service import get_current_actor, record_audit
 from app.core.db import finish
-from app.projects.dashboard import list_projects
+from app.applications.dashboard import list_applications
 from app.repositories.store import utcnow
 
 router = APIRouter(tags=["applications"])
 
 
+@router.get("/api/v1/applications")
 @router.get("/api/v1/projects")
-def projects_dashboard(request: Request):
-    """Read-only Projects & Microservices view aggregated from scans."""
+def applications_dashboard(request: Request):
+    """Read-only Applications & Modules view aggregated from scans."""
     q = (request.query_params.get("q") or "").strip()
     status = (request.query_params.get("status") or "").strip()
     include_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
     scans = request.app.state.scans
     boms = request.app.state.boms
-    data = list_projects(
+    data = list_applications(
         scans,
         boms,
         org_from_request(request),

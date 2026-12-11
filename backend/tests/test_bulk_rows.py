@@ -141,12 +141,13 @@ def test_xlsx_bulk_file_parses_and_api_groups_application_modules():
     assert data["validation_errors"] is None
 
     db = app.state.db
-    apps = db.execute("SELECT id, name FROM projects WHERE name IN ('WorkforceEdge', 'Omniviah')").fetchall()
+    apps = db.execute("SELECT id, name FROM applications WHERE name IN ('WorkforceEdge', 'Omniviah')").fetchall()
     assert {r["name"] for r in apps} == {"WorkforceEdge", "Omniviah"}
     assert len(apps) == 2
 
     mods = db.execute(
-        "SELECT project_id AS app_name, application_name AS mod_name, scan_status "
+        "SELECT COALESCE(NULLIF(application_name, ''), application_id) AS app_name, "
+        "COALESCE(NULLIF(module_name, ''), module_id) AS mod_name, scan_status "
         "FROM scans WHERE bulk_scan_id = ?",
         (data["id"],),
     ).fetchall()

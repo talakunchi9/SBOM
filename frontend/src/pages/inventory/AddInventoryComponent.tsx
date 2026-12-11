@@ -11,7 +11,7 @@ import {
 import { useAppState } from '../../context/AppStateContext';
 import { LicenseType, Severity, Ecosystem } from '../../types';
 import { UploadInventoryModal } from './UploadInventoryModal';
-import { ProjectApplicationSelect } from '../../components/common/ProjectApplicationSelect';
+import { ApplicationModuleSelect } from '../../components/common/ApplicationModuleSelect';
 import type { CatalogRecord } from '../../api/client';
 
 export const AddInventoryComponent: React.FC = () => {
@@ -19,10 +19,10 @@ export const AddInventoryComponent: React.FC = () => {
   const { addToast, addComponent } = useAppState();
 
   // Form State
-  const [selectedProject, setSelectedProject] = useState<CatalogRecord | null>(null);
   const [selectedApplication, setSelectedApplication] = useState<CatalogRecord | null>(null);
-  const projectName = selectedProject?.name || '';
-  const projectApplication = selectedApplication?.name || '';
+  const [selectedModule, setSelectedModule] = useState<CatalogRecord | null>(null);
+  const applicationName = selectedApplication?.name || '';
+  const moduleName = selectedModule?.name || '';
   const [componentName, setComponentName] = useState('');
   const [packageName, setPackageName] = useState('');
   const [version, setVersion] = useState('');
@@ -59,8 +59,8 @@ export const AddInventoryComponent: React.FC = () => {
     e.preventDefault();
     if (saving) return;
 
-    const trimmedProject = (selectedProject?.name || projectName || '').trim();
-    const trimmedApp = (selectedApplication?.name || projectApplication || '').trim();
+    const trimmedApp = (selectedApplication?.name || applicationName || '').trim();
+    const trimmedMod = (selectedModule?.name || moduleName || '').trim();
     const trimmedComp = componentName.trim();
     const trimmedPkg = packageName.trim();
     const trimmedVer = version.trim();
@@ -69,11 +69,11 @@ export const AddInventoryComponent: React.FC = () => {
     const trimmedCreatedBy = createdBy.trim();
     const trimmedReason = reason.trim();
 
-    if (!trimmedProject) {
+    if (!trimmedApp) {
       addToast({ type: 'warning', title: 'Validation Error', message: 'Application Name is required.' });
       return;
     }
-    if (!trimmedApp) {
+    if (!trimmedMod) {
       addToast({ type: 'warning', title: 'Validation Error', message: 'Module / Service is required.' });
       return;
     }
@@ -126,10 +126,13 @@ export const AddInventoryComponent: React.FC = () => {
         name: trimmedComp,
         packageName: trimmedPkg,
         version: trimmedVer,
-        project: trimmedProject,
-        projectId: selectedProject?.id || undefined,
-        projectApplication: trimmedApp,
+        project: trimmedApp,
+        application: trimmedApp,
+        projectId: selectedApplication?.id || undefined,
         applicationId: selectedApplication?.id || undefined,
+        projectApplication: trimmedMod,
+        module: trimmedMod,
+        moduleId: selectedModule?.id || undefined,
         fileName: trimmedFile,
         fieldType: 'Library',
         ecosystem,
@@ -156,7 +159,7 @@ export const AddInventoryComponent: React.FC = () => {
     addToast({
       type: 'success',
       title: 'Component Added',
-      message: `Successfully added ${trimmedComp}@${trimmedVer} to ${trimmedProject}.`,
+      message: `Successfully added ${trimmedComp}@${trimmedVer} to ${trimmedApp}.`,
     });
 
     navigate('/software-inventory');
@@ -207,7 +210,7 @@ export const AddInventoryComponent: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3 pt-0.5">
-              <ProjectApplicationSelect
+              <ApplicationModuleSelect
                 variant="form"
                 required
                 allowCreate={true}
@@ -216,10 +219,10 @@ export const AddInventoryComponent: React.FC = () => {
                 applicationLabel="Module / Service"
                 projectHint="Select an existing application or type a new one."
                 applicationHint="Select a module or type a new one."
-                value={{ project: selectedProject, application: selectedApplication }}
+                value={{ project: selectedApplication, application: selectedModule }}
                 onChange={({ project, application }) => {
-                  setSelectedProject(project);
-                  setSelectedApplication(application);
+                  setSelectedApplication(project);
+                  setSelectedModule(application);
                 }}
               />
 

@@ -70,7 +70,7 @@ export const Dashboard: React.FC = () => {
   } = useAppState();
 
   // Shared Chrome Header State
-  const [selectedProject, setSelectedProject] = useState<string>('all');
+  const [selectedApplication, setSelectedApplication] = useState<string>('all');
   const [timeRange, setTimeRange] = useState<'7D' | '30D' | '90D'>('30D');
 
   // Resilient State: empty, loading, error simulation
@@ -114,15 +114,15 @@ export const Dashboard: React.FC = () => {
         return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
       });
     }
-    if (selectedProject === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedProject);
+    if (selectedApplication === 'all') return base;
+    const proj = projects.find((p) => p.id === selectedApplication);
     if (!proj) return base;
     return base.filter(
       (v) =>
         v.project?.toLowerCase() === proj.name.toLowerCase() ||
         v.application?.toLowerCase() === proj.name.toLowerCase()
     );
-  }, [vulnerabilities, selectedProject, projects, showDecommissioned, decommAppNames]);
+  }, [vulnerabilities, selectedApplication, projects, showDecommissioned, decommAppNames]);
 
   // Filter components by selected project & decommission status
   const filteredComponents = useMemo(() => {
@@ -134,15 +134,15 @@ export const Dashboard: React.FC = () => {
         return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
       });
     }
-    if (selectedProject === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedProject);
+    if (selectedApplication === 'all') return base;
+    const proj = projects.find((p) => p.id === selectedApplication);
     if (!proj) return base;
     return base.filter(
       (c) =>
         c.project?.toLowerCase() === proj.name.toLowerCase() ||
         c.projectApplication?.toLowerCase() === proj.name.toLowerCase()
     );
-  }, [components, selectedProject, projects, showDecommissioned, decommAppNames]);
+  }, [components, selectedApplication, projects, showDecommissioned, decommAppNames]);
 
   // Filter scans by selected project & decommission status
   const filteredScans = useMemo(() => {
@@ -154,15 +154,15 @@ export const Dashboard: React.FC = () => {
         return sStatus !== 'decommissioned' && !decommAppNames.has(pKey);
       });
     }
-    if (selectedProject === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedProject);
+    if (selectedApplication === 'all') return base;
+    const proj = projects.find((p) => p.id === selectedApplication);
     if (!proj) return base;
     return base.filter(
       (s) =>
         s.targetProject?.toLowerCase() === proj.name.toLowerCase() ||
         s.appService?.toLowerCase() === proj.name.toLowerCase()
     );
-  }, [scansHistory, selectedProject, projects, showDecommissioned, decommAppNames]);
+  }, [scansHistory, selectedApplication, projects, showDecommissioned, decommAppNames]);
 
   // Severity counts from filtered vulnerabilities (with fallback to project aggregates)
   const severityCounts = useMemo(() => {
@@ -177,9 +177,9 @@ export const Dashboard: React.FC = () => {
     // If individual vulnerabilities are still hydrating, fall back to project-level metrics
     if (counts.critical === 0 && counts.high === 0 && counts.medium === 0 && counts.low === 0) {
       const targetProjects =
-        selectedProject === 'all'
+        selectedApplication === 'all'
           ? activeProjects
-          : activeProjects.filter((p) => p.id === selectedProject);
+          : activeProjects.filter((p) => p.id === selectedApplication);
       for (const p of targetProjects) {
         counts.critical += p.criticalCount || 0;
         counts.high += p.highCount || 0;
@@ -188,7 +188,7 @@ export const Dashboard: React.FC = () => {
       }
     }
     return counts;
-  }, [filteredVulnerabilities, selectedProject, activeProjects]);
+  }, [filteredVulnerabilities, selectedApplication, activeProjects]);
 
   // Unique CVEs
   const uniqueCveSet = useMemo(() => {
@@ -218,11 +218,11 @@ export const Dashboard: React.FC = () => {
       return criticalCveSet.size;
     }
     const targetProjects =
-      selectedProject === 'all'
+      selectedApplication === 'all'
         ? activeProjects
-        : activeProjects.filter((p) => p.id === selectedProject);
+        : activeProjects.filter((p) => p.id === selectedApplication);
     return targetProjects.reduce((acc, p) => acc + (p.criticalCount || 0), 0);
-  }, [filteredVulnerabilities, selectedProject, activeProjects]);
+  }, [filteredVulnerabilities, selectedApplication, activeProjects]);
 
   // Vulnerable libraries: components that have cves > 0 or risk not safe
   const vulnerableLibCount = useMemo(() => {
@@ -235,9 +235,9 @@ export const Dashboard: React.FC = () => {
     );
     if (vulnPkgs.size > 0) return vulnPkgs.size;
     const targetProjects =
-      selectedProject === 'all'
+      selectedApplication === 'all'
         ? activeProjects
-        : activeProjects.filter((p) => p.id === selectedProject);
+        : activeProjects.filter((p) => p.id === selectedApplication);
     return targetProjects.reduce(
       (acc, p) =>
         (p.criticalCount || 0) + (p.highCount || 0) > 0
@@ -245,7 +245,7 @@ export const Dashboard: React.FC = () => {
           : acc,
       0
     );
-  }, [filteredComponents, filteredVulnerabilities, selectedProject, activeProjects]);
+  }, [filteredComponents, filteredVulnerabilities, selectedApplication, activeProjects]);
 
   // Components requiring patch
   const patchRequiredCount = useMemo(() => {
@@ -261,11 +261,11 @@ export const Dashboard: React.FC = () => {
     const count = filteredScans.filter((s) => s.status === 'completed').length;
     if (count > 0) return count;
     const targetProjects =
-      selectedProject === 'all'
+      selectedApplication === 'all'
         ? activeProjects
-        : activeProjects.filter((p) => p.id === selectedProject);
+        : activeProjects.filter((p) => p.id === selectedApplication);
     return targetProjects.reduce((acc, p) => acc + (p.componentsCount || 1), 0);
-  }, [filteredScans, selectedProject, activeProjects]);
+  }, [filteredScans, selectedApplication, activeProjects]);
 
   // Overall Risk Index (0-100 scale, calculated dynamically)
   const overallRiskIndex = useMemo(() => {
@@ -276,9 +276,9 @@ export const Dashboard: React.FC = () => {
       severityCounts.low * 1;
     if (weighted > 0) return Math.min(100, Math.round(weighted));
     const targetProjects =
-      selectedProject === 'all'
+      selectedApplication === 'all'
         ? activeProjects
-        : activeProjects.filter((p) => p.id === selectedProject);
+        : activeProjects.filter((p) => p.id === selectedApplication);
     if (targetProjects.length > 0) {
       const avg =
         targetProjects.reduce((acc, p) => acc + (p.riskScore || 0), 0) /
@@ -286,7 +286,7 @@ export const Dashboard: React.FC = () => {
       return Math.min(100, Math.round(avg * 10));
     }
     return 0;
-  }, [severityCounts, selectedProject, activeProjects]);
+  }, [severityCounts, selectedApplication, activeProjects]);
 
   const riskStatus = useMemo((): 'SECURE' | 'AT RISK' | 'CRITICAL' => {
     if (overallRiskIndex >= 60) return 'CRITICAL';
@@ -379,9 +379,9 @@ export const Dashboard: React.FC = () => {
 
     if (scansToUse.length === 0 && activeProjects.length > 0) {
       const targetProjects =
-        selectedProject === 'all'
+        selectedApplication === 'all'
           ? activeProjects
-          : activeProjects.filter((p) => p.id === selectedProject);
+          : activeProjects.filter((p) => p.id === selectedApplication);
       return targetProjects.map((p, i) => {
         const d = new Date(p.lastScanned || now);
         return {
@@ -438,7 +438,7 @@ export const Dashboard: React.FC = () => {
     }
 
     return points;
-  }, [filteredScans, timeRange, activeProjects, selectedProject]);
+  }, [filteredScans, timeRange, activeProjects, selectedApplication]);
 
   // =========================================================================
   // WIDGET 1: Vulnerability Movement – last 30 days (SS2)
@@ -454,7 +454,7 @@ export const Dashboard: React.FC = () => {
       ((v.justification && v.justification.toLowerCase().includes('auto-closed')) ||
         v.owner === 'SYSTEM_AUTO_CLOSURE');
 
-    const selectedProjObj = selectedProject === 'all' ? null : projects.find((p) => p.id === selectedProject);
+    const selectedAppObj = selectedApplication === 'all' ? null : projects.find((p) => p.id === selectedApplication);
     const autoClosedKeys = new Set<string>();
     for (const v of filteredVulnerabilities) {
       if (isAutoClosedEntry(v as any)) {
@@ -466,8 +466,8 @@ export const Dashboard: React.FC = () => {
       const pKey = (t.project || '').toLowerCase().trim();
       const aKey = (t.application || '').toLowerCase().trim();
       if (!showDecommissioned && (decommAppNames.has(pKey) || decommAppNames.has(aKey))) continue;
-      if (selectedProjObj) {
-        const target = selectedProjObj.name.toLowerCase().trim();
+      if (selectedAppObj) {
+        const target = selectedAppObj.name.toLowerCase().trim();
         if (pKey !== target && aKey !== target) continue;
       }
       autoClosedKeys.add(`${(t.cve || '').toUpperCase()}|${pKey}|${aKey}`);
@@ -505,7 +505,7 @@ export const Dashboard: React.FC = () => {
       autoClosedCount: finalAutoClosed,
       reopenedCount: reopenedFindings,
     };
-  }, [filteredVulnerabilities, triageRecords, selectedProject, projects, showDecommissioned, decommAppNames]);
+  }, [filteredVulnerabilities, triageRecords, selectedApplication, projects, showDecommissioned, decommAppNames]);
 
   // =========================================================================
   // WIDGET 2: Top Vulnerable Packages by Reach (D4)
@@ -698,8 +698,8 @@ export const Dashboard: React.FC = () => {
             <div className="relative inline-flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs hover:border-gray-300 dark:hover:border-gray-600 transition-colors">
               <Folder className="w-3.5 h-3.5 text-gray-500 dark:text-gray-400 absolute left-2.5 pointer-events-none" />
               <select
-                value={selectedProject}
-                onChange={(e) => setSelectedProject(e.target.value)}
+                value={selectedApplication}
+                onChange={(e) => setSelectedApplication(e.target.value)}
                 className="appearance-none pl-8 pr-7 py-1.5 text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer whitespace-nowrap"
               >
                 <option value="all">All Applications</option>
@@ -831,7 +831,7 @@ export const Dashboard: React.FC = () => {
 
         {/* Card 2: Total Applications */}
         <div
-          onClick={() => navigate('/software-inventory/projects')}
+          onClick={() => navigate('/software-inventory/applications')}
           className="bg-white dark:bg-[#111C2E] border border-[#E2E8F0] dark:border-[#243247] rounded-xl p-4 sm:p-4.5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col justify-between min-h-[148px] relative overflow-hidden transition-all hover:border-[#CBD5E1] dark:hover:border-[#334460] cursor-pointer hover:shadow-md"
         >
           <div className="absolute top-0 left-0 right-0 h-[2.5px] bg-[#2563EB]" />

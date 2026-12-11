@@ -12,8 +12,11 @@ export { formatDuration };
 
 export interface ApiScan {
   id: string;
-  project_id: string;
+  project_id?: string;
+  application_id?: string;
   application_name: string;
+  module_id?: string;
+  module_name?: string;
   application_version: string;
   source_type: string;
   status: string;
@@ -228,11 +231,11 @@ export function createLocalScan(
   } else {
     throw new ApiError('INVALID_INPUT', 'Choose a folder, a zip archive, or a manifest file.');
   }
-  body.append('project_name', project);
-  body.append('application_name', application);
+  body.append('application_name', project);
+  body.append('module_name', application);
   body.append('version', version || 'UNKNOWN');
-  if (ids?.projectId) body.append('project_id', ids.projectId);
-  if (ids?.applicationId) body.append('application_id', ids.applicationId);
+  if (ids?.projectId) body.append('application_id', ids.projectId);
+  if (ids?.applicationId) body.append('module_id', ids.applicationId);
   if (description) body.append('description', description);
   if (governance?.businessOwner) body.append('business_owner', governance.businessOwner);
   if (governance?.technicalOwner) body.append('technical_owner', governance.technicalOwner);
@@ -262,10 +265,10 @@ export function createGitHubScan(input: {
     method: 'POST',
     body: JSON.stringify({
       repository_url: input.repositoryUrl,
-      project_name: input.project,
-      application_name: input.application,
-      project_id: input.projectId || '',
-      application_id: input.applicationId || '',
+      application_name: input.project,
+      module_name: input.application,
+      application_id: input.projectId || '',
+      module_id: input.applicationId || '',
       version: input.version || 'UNKNOWN',
       branch: input.branch,
       description: input.description || '',
@@ -401,10 +404,14 @@ export function mapScan(scan: ApiScan): ScanJob {
   const bulkId = scan.bulk_scan_id || undefined;
   const status = mapStatus(scan.status, scan.stage);
   const settled = status === 'completed' || status === 'failed' || status === 'cancelled';
+  const appName = scan.application_name || scan.project_id || '';
+  const modName = scan.module_name || scan.application_name || '';
   return {
     id: scan.id,
-    targetProject: scan.project_id || scan.application_name,
-    appService: scan.application_name,
+    targetProject: appName,
+    appService: modName,
+    applicationName: appName,
+    moduleName: modName,
     releaseTag: scan.application_version,
     description: scan.description || undefined,
     scanType: bulkId ? 'Bulk Scan' : scan.source_type === 'GITHUB' ? 'Remote Git' : 'Local Source',

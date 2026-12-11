@@ -52,13 +52,13 @@ class BulkScanService:
         module_name = row.get("module_name") or row.get("application_name") or ""
         self.db.execute(
             """INSERT INTO scans (
-               id, organization_id, project_id, application_id, application_name, application_version,
+               id, organization_id, application_id, application_name, module_id, module_name, application_version,
                version_strategy, bom_type, source_type, scan_status, scan_stage, error_code, error_message,
                idempotency_key, created_at, started_at, completed_at, bulk_scan_id, bulk_row_number, bulk_file_name, bulk_total_rows,
                repository_url, branch)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                item_id, org, parent_app, module_name, module_name,
+                item_id, org, parent_app, parent_app, module_name, module_name,
                 row["version"] or "UNKNOWN", "VERSION_MANUAL", "SBOM", "GITHUB", status, status,
                 error_code or "", error_message or "", "bulk-item:" + item_id, created,
                 created, created, bulk_id,
@@ -136,9 +136,10 @@ class BulkScanService:
                             scan = self.orch.create_scan(
                                 {
                                     "organization_id": org,
-                                    "project_id": parent_app,
-                                    "application_id": module_name,
-                                    "application_name": module_name,
+                                    "application_id": parent_app,
+                                    "application_name": parent_app,
+                                    "module_id": module_name,
+                                    "module_name": module_name,
                                     "application_version": row["version"] or "UNKNOWN",
                                     "version_strategy": "VERSION_MANUAL",
                                     "bom_type": "SBOM",
@@ -230,6 +231,7 @@ class BulkScanService:
         return {
             "id": bulk_id,
             "organization_id": org,
+            "application_id": group_name,
             "project_id": group_name,
             "bulk_name": group_name,
             "status": status,
@@ -247,12 +249,15 @@ class BulkScanService:
 
     def get_bulk(self, bulk_id: str, org: str) -> dict | None:
         item_rows = self.db.execute(
-            """SELECT s.id, s.bulk_scan_id, s.bulk_row_number, s.project_id, s.application_name, s.application_version,
+            """SELECT s.id, s.bulk_scan_id, s.bulk_row_number,
+                      COALESCE(NULLIF(s.application_name, ''), s.application_id) AS application_name,
+                      COALESCE(NULLIF(s.module_name, ''), s.module_id) AS module_name,
+                      s.application_version,
                       s.repository_url, s.scan_status, s.error_code, s.error_message, s.started_at, s.completed_at,
                       s.bulk_file_name, s.bulk_total_rows, s.bulk_invalid_rows, s.bulk_errors, s.created_at, s.organization_id,
                       COALESCE(a.lifecycle_status, 'Active') as lifecycle_status
                FROM scans s
-               LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+               LEFT JOIN applications a ON (s.catalog_application_id = a.id OR s.application_id = a.id OR LOWER(s.application_name) = LOWER(a.name) OR LOWER(s.application_id) = LOWER(a.name))
                  AND a.organization_id = s.organization_id
                WHERE s.bulk_scan_id = ? AND s.organization_id = ?
                ORDER BY s.bulk_row_number, s.created_at""",
@@ -268,9 +273,9 @@ class BulkScanService:
                 "id": item["id"],
                 "bulk_scan_id": item["bulk_scan_id"],
                 "row_number": item["bulk_row_number"],
-                "application_name": item["project_id"],
-                "module_name": item["application_name"],
-                "project_name": item["project_id"],
+                "application_name": item["application_name"],
+                "module_name": item["module_name"],
+                "project_name": item["application_name"],
                 "version": item["application_version"],
                 "repository_url": item["repository_url"],
                 "status": item["scan_status"],
@@ -323,6 +328,7 @@ class BulkScanService:
         agg = {
             "id": bulk_id,
             "organization_id": head["organization_id"],
+            "application_id": group_name,
             "project_id": group_name,
             "bulk_name": group_name,
             "lifecycle_status": agg_lifecycle,

@@ -73,8 +73,13 @@ async def update_vuln_status(cve_id: str, request: Request):
     if not status:
         return error_response("INVALID_INPUT", "status is required", rid, 400)
     vex_status = str(body.get("vex_status") or body.get("vexStatus") or "").strip()
-    project_name = str(body.get("project") or body.get("project_name") or "").strip()
-    app_name = str(body.get("application") or body.get("application_name") or "").strip()
+    has_module = bool(body.get("module") or body.get("module_name"))
+    if has_module:
+        app_name = str(body.get("application") or body.get("application_name") or "").strip()
+        mod_name = str(body.get("module") or body.get("module_name") or "").strip()
+    else:
+        app_name = str(body.get("project") or body.get("project_name") or "").strip()
+        mod_name = str(body.get("application") or body.get("application_name") or "").strip()
     ticket_id = str(body.get("ticket_id") or body.get("ticketId") or "").strip()
     owner = str(body.get("owner") or "").strip()
     justification = str(body.get("justification") or "").strip()
@@ -84,8 +89,8 @@ async def update_vuln_status(cve_id: str, request: Request):
         cve_id=cve_id,
         status=status,
         vex_status=vex_status,
-        project_name=project_name,
-        app_name=app_name,
+        application_name=app_name,
+        module_name=mod_name,
         ticket_id=ticket_id,
         owner=owner,
         justification=justification,

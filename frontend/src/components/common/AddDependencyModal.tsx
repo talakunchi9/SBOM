@@ -2,14 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useAppState } from '../../context/AppStateContext';
 import { X, PackagePlus, Box, Info } from 'lucide-react';
 import { Ecosystem, LicenseType, ComponentFieldType, Severity } from '../../types';
-import { ProjectApplicationSelect } from './ProjectApplicationSelect';
+import { ApplicationModuleSelect } from './ApplicationModuleSelect';
 import type { CatalogRecord } from '../../api/client';
 
 export const AddDependencyModal: React.FC = () => {
   const { addDependencyModalOpen, setAddDependencyModalOpen, addComponent, addToast } = useAppState();
   
-  const [selectedProject, setSelectedProject] = useState<CatalogRecord | null>(null);
   const [selectedApplication, setSelectedApplication] = useState<CatalogRecord | null>(null);
+  const [selectedModule, setSelectedModule] = useState<CatalogRecord | null>(null);
   const [name, setName] = useState('');
   const [packageName, setPackageName] = useState('');
   const [version, setVersion] = useState('1.0.0');
@@ -36,13 +36,13 @@ export const AddDependencyModal: React.FC = () => {
     e.preventDefault();
     if (!name.trim() && !packageName.trim()) return;
 
-    const projectName = selectedProject?.name?.trim() || '';
-    const projectApplication = selectedApplication?.name?.trim() || '';
-    if (!selectedProject?.id || !selectedApplication?.id) {
+    const appName = selectedApplication?.name?.trim() || '';
+    const modName = selectedModule?.name?.trim() || '';
+    if (!selectedApplication?.id || !selectedModule?.id) {
       addToast({
         type: 'warning',
         title: 'Validation Error',
-        message: 'Select a project and an application/service that belongs to it.',
+        message: 'Select an application and a module that belongs to it.',
       });
       return;
     }
@@ -56,10 +56,13 @@ export const AddDependencyModal: React.FC = () => {
         name: compName,
         packageName: pkgName,
         version: version.trim() || '1.0.0',
-        project: projectName,
-        projectId: selectedProject.id,
-        projectApplication,
+        project: appName,
+        application: appName,
+        projectId: selectedApplication.id,
         applicationId: selectedApplication.id,
+        projectApplication: modName,
+        module: modName,
+        moduleId: selectedModule.id,
         fieldType,
         ecosystem,
         license,
@@ -113,17 +116,17 @@ export const AddDependencyModal: React.FC = () => {
 
         {/* Modal Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
-          {/* Row 1: Project Name & Project Application */}
+          {/* Row 1: Application Name & Module / Service */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <ProjectApplicationSelect
+            <ApplicationModuleSelect
               variant="form"
               required
               projectLabel="Application Name"
               applicationLabel="Module / Service"
-              value={{ project: selectedProject, application: selectedApplication }}
+              value={{ project: selectedApplication, application: selectedModule }}
               onChange={({ project, application }) => {
-                setSelectedProject(project);
-                setSelectedApplication(application);
+                setSelectedApplication(project);
+                setSelectedModule(application);
               }}
             />
           </div>

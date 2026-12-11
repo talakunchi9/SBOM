@@ -110,7 +110,7 @@ def test_applications_only_belong_to_selected_project():
     assert apps.status_code == 200
     items = apps.json()["data"]["items"]
     assert [row["name"] for row in items] == ["App 1", "App 2"]
-    assert all(row["project_id"] == seeded["a"]["id"] for row in items)
+    assert all(row["application_id"] == seeded["a"]["id"] for row in items)
 
     empty = client.get(
         f"/api/v1/catalog/projects/{seeded['c']['id']}/applications-services",
@@ -121,7 +121,7 @@ def test_applications_only_belong_to_selected_project():
 
     missing = client.get("/api/v1/catalog/projects/does-not-exist/applications-services", headers=HEADERS)
     assert missing.status_code == 404
-    assert missing.json()["error"]["code"] == "PROJECT_NOT_FOUND"
+    assert missing.json()["error"]["code"] == "APPLICATION_NOT_FOUND"
 
 
 def test_changing_projects_returns_different_applications():
@@ -159,7 +159,7 @@ def test_scan_rejects_application_from_another_project():
         },
     )
     assert rejected.status_code == 400
-    assert rejected.json()["error"]["code"] == "APPLICATION_PROJECT_MISMATCH"
+    assert rejected.json()["error"]["code"] == "MODULE_APPLICATION_MISMATCH"
 
 
 def test_scan_rejects_unknown_ids():
@@ -176,7 +176,7 @@ def test_scan_rejects_unknown_ids():
         },
     )
     assert missing_project.status_code == 404
-    assert missing_project.json()["error"]["code"] == "PROJECT_NOT_FOUND"
+    assert missing_project.json()["error"]["code"] == "APPLICATION_NOT_FOUND"
 
 
 def test_scan_accepts_valid_ids_and_name_only_legacy():
@@ -255,24 +255,24 @@ def test_inventory_validates_project_application_ids():
         },
     )
     assert rejected.status_code == 400
-    assert rejected.json()["error"]["code"] == "APPLICATION_PROJECT_MISMATCH"
+    assert rejected.json()["error"]["code"] == "MODULE_APPLICATION_MISMATCH"
 
 
 def test_bind_rejects_stale_application_after_project_switch():
     _fresh()
     app = build()
     repo: CatalogRepo = app.state.catalog
-    first = repo.create_project("default", "Alpha", ["one"])
-    second = repo.create_project("default", "Beta", ["two"])
+    first = repo.create_application("default", "Alpha", ["one"])
+    second = repo.create_application("default", "Beta", ["two"])
     try:
         repo.bind(
             "default",
-            project_id=first["id"],
-            application_id=second["applications"][0]["id"],
+            application_id=first["id"],
+            module_id=second["modules"][0]["id"],
         )
         raise AssertionError("mismatch should not bind")
     except CatalogError as exc:
-        assert exc.code == "APPLICATION_PROJECT_MISMATCH"
+        assert exc.code == "MODULE_APPLICATION_MISMATCH"
         assert exc.status == 400
 
 
@@ -347,7 +347,7 @@ def test_typed_project_and_application_are_created():
     assert created.status_code == 201, created.text
     body = created.json()["data"]
     assert body["name"] == "typed-api"
-    assert body["project_id"] == project_id
+    assert body["application_id"] == project_id
 
     listed = client.get(f"/api/v1/catalog/projects/{project_id}/applications-services", headers=HEADERS)
     assert [row["name"] for row in listed.json()["data"]["items"]] == ["typed-api"]

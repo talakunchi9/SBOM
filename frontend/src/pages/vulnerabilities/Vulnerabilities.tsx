@@ -24,7 +24,7 @@ import { Vulnerability, Severity, VexStatus } from '../../types';
 import {
   extractVulnName,
   getPackageOccurrences,
-  listProjects,
+  listApplications,
   listScopedVulnerabilities,
   PackageOccurrenceUsage,
   PackageOccurrencesResponse,
@@ -38,7 +38,7 @@ export const Vulnerabilities: React.FC = () => {
   const { vulnerabilities, projects, components, scansHistory, addToast, updateVulnerabilityStatus, showDecommissioned, setShowDecommissioned, triageRecords } = useAppState();
 
   // Project, Scan, and App Filter states - initialize from URL query params
-  const [projectFilter, setProjectFilter] = useState<string>(searchParams.get('project') || 'all');
+  const [applicationFilter, setApplicationFilter] = useState<string>(searchParams.get('project') || 'all');
   const [scanFilter, setScanFilter] = useState<string>(searchParams.get('scan') || 'all');
   const [appFilter, setAppFilter] = useState<string>(searchParams.get('app') || 'all');
   const [searchQuery, setSearchQuery] = useState<string>(searchParams.get('search') || '');
@@ -106,12 +106,12 @@ export const Vulnerabilities: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    listProjects()
+    listApplications()
       .then((data) => {
         if (!active) return;
         const bizMap: Record<string, string> = {};
         const techMap: Record<string, string> = {};
-        (data.projects || []).forEach((p) => {
+        (data.applications || data.projects || []).forEach((p) => {
           const key = p.name.toLowerCase().trim();
           const biz = (p as any).business_owner || p.ownership;
           if (biz && biz !== '—') {
@@ -166,7 +166,7 @@ export const Vulnerabilities: React.FC = () => {
     const urlProj = searchParams.get('project') || 'all';
     const urlScan = searchParams.get('scan') || 'all';
     const urlApp = searchParams.get('app') || 'all';
-    if (urlProj !== projectFilter) setProjectFilter(urlProj);
+    if (urlProj !== applicationFilter) setApplicationFilter(urlProj);
     if (urlScan !== scanFilter) setScanFilter(urlScan);
     if (urlApp !== appFilter) setAppFilter(urlApp);
 
@@ -186,10 +186,10 @@ export const Vulnerabilities: React.FC = () => {
       return scanFilter.slice(0, 8);
     }
     if (appFilter && appFilter !== 'all') {
-      return projectFilter !== 'all' ? `${projectFilter} / ${appFilter}` : appFilter;
+      return applicationFilter !== 'all' ? `${applicationFilter} / ${appFilter}` : appFilter;
     }
-    return projectFilter && projectFilter !== 'all' ? projectFilter : '';
-  }, [appFilter, scanFilter, scansHistory, projectFilter]);
+    return applicationFilter && applicationFilter !== 'all' ? applicationFilter : '';
+  }, [appFilter, scanFilter, scansHistory, applicationFilter]);
 
   // Handle unified scope and scan dropdown change
   const handleScopeChange = (nextScope: ScopeValue | string) => {
@@ -199,7 +199,7 @@ export const Vulnerabilities: React.FC = () => {
         newParams.delete('project');
         newParams.delete('scan');
         newParams.delete('app');
-        setProjectFilter('all');
+        setApplicationFilter('all');
         setScanFilter('all');
         setAppFilter('all');
       }
@@ -212,12 +212,12 @@ export const Vulnerabilities: React.FC = () => {
       newParams.delete('project');
       newParams.delete('scan');
       newParams.delete('app');
-      setProjectFilter('all');
+      setApplicationFilter('all');
       setScanFilter('all');
       setAppFilter('all');
     } else {
       newParams.set('project', project);
-      setProjectFilter(project);
+      setApplicationFilter(project);
 
       if (app === 'all') {
         newParams.delete('app');
@@ -279,7 +279,7 @@ export const Vulnerabilities: React.FC = () => {
     // 2. Single scan / microservice match (by application name and parent project)
     if (appFilter && appFilter !== 'all') {
       const targetApp = appFilter.toLowerCase().trim();
-      const targetProj = projectFilter && projectFilter !== 'all' ? projectFilter.toLowerCase().trim() : '';
+      const targetProj = applicationFilter && applicationFilter !== 'all' ? applicationFilter.toLowerCase().trim() : '';
       const byApp = baseList.filter((v) => {
         const a = (v.application || '').toLowerCase().trim();
         const p = (v.project || '').toLowerCase().trim();
@@ -291,8 +291,8 @@ export const Vulnerabilities: React.FC = () => {
     }
 
     // 3. Project-level match (aggregates all microservices for that project)
-    if (projectFilter && projectFilter !== 'all') {
-      const target = projectFilter.toLowerCase().trim();
+    if (applicationFilter && applicationFilter !== 'all') {
+      const target = applicationFilter.toLowerCase().trim();
       const exact = baseList.filter((v) => {
         const p = (v.project || '').toLowerCase().trim();
         return p === target;
@@ -308,7 +308,7 @@ export const Vulnerabilities: React.FC = () => {
     }
 
     return baseList;
-  }, [vulnerabilities, scanScopedVulns, projectFilter, scanFilter, appFilter, showDecommissioned, decommAppNames]);
+  }, [vulnerabilities, scanScopedVulns, applicationFilter, scanFilter, appFilter, showDecommissioned, decommAppNames]);
 
   const criticalCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Critical').length, [projectScopedVulns]);
   const highCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'High').length, [projectScopedVulns]);
@@ -331,7 +331,7 @@ export const Vulnerabilities: React.FC = () => {
       const pKey = (t.project || '').toLowerCase().trim();
       const aKey = (t.application || '').toLowerCase().trim();
       if (!showDecommissioned && (decommAppNames.has(pKey) || decommAppNames.has(aKey))) continue;
-      if (projectFilter && projectFilter !== 'all' && pKey !== projectFilter.toLowerCase().trim()) continue;
+      if (applicationFilter && applicationFilter !== 'all' && pKey !== applicationFilter.toLowerCase().trim()) continue;
       if (appFilter && appFilter !== 'all' && aKey !== appFilter.toLowerCase().trim()) continue;
       const key = `${(t.cve || '').toUpperCase()}|${pKey}|${aKey}`;
       if (existingKeys.has(key)) continue;
@@ -373,7 +373,7 @@ export const Vulnerabilities: React.FC = () => {
       });
     }
     return out;
-  }, [triageRecords, projectScopedVulns, scanFilter, showDecommissioned, decommAppNames, projectFilter, appFilter]);
+  }, [triageRecords, projectScopedVulns, scanFilter, showDecommissioned, decommAppNames, applicationFilter, appFilter]);
 
   // Filtered Vulnerabilities
   const filtered = useMemo(() => {
@@ -420,7 +420,7 @@ export const Vulnerabilities: React.FC = () => {
   // Reset to page 1 whenever filters or search query change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedSeverity, statusFilter, vexFilter, projectFilter]);
+  }, [searchQuery, selectedSeverity, statusFilter, vexFilter, applicationFilter]);
 
   // Pagination calculations
   const totalItems = filtered.length;
@@ -794,7 +794,7 @@ export const Vulnerabilities: React.FC = () => {
       <div className="bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
         {/* Project / Single Scan Scope Dropdown Row */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          {projectFilter !== 'all' || appFilter !== 'all' || scanFilter !== 'all' ? (
+          {applicationFilter !== 'all' || appFilter !== 'all' || scanFilter !== 'all' ? (
             <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 rounded-xl text-xs text-blue-900 dark:text-blue-200 max-w-full overflow-hidden">
               <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
               <span className="truncate">
@@ -808,7 +808,7 @@ export const Vulnerabilities: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    Filtered by application: <strong className="font-bold">{projectFilter}</strong>
+                    Filtered by application: <strong className="font-bold">{applicationFilter}</strong>
                   </>
                 )}
               </span>
@@ -837,7 +837,7 @@ export const Vulnerabilities: React.FC = () => {
             </label>
 
             <ScopeSelector
-              value={{ project: projectFilter, app: appFilter, scan: scanFilter }}
+              value={{ project: applicationFilter, app: appFilter, scan: scanFilter }}
               onChange={handleScopeChange}
               projects={projects}
               vulnerabilities={vulnerabilities}
@@ -1087,7 +1087,7 @@ export const Vulnerabilities: React.FC = () => {
                           <span>Run Security Scan</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
-                        {projectFilter !== 'all' && (
+                        {applicationFilter !== 'all' && (
                           <button
                             type="button"
                             onClick={() => handleScopeChange('all')}

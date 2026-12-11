@@ -51,6 +51,7 @@ export const TopHeader: React.FC<TopHeaderProps> = () => {
       case '/software-inventory':
       case '/software-inventory/components':
         return 'Software Inventory';
+      case '/software-inventory/applications':
       case '/software-inventory/projects':
         return 'Applications & Microservices';
       case '/software-inventory/artifacts':

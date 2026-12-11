@@ -126,6 +126,17 @@ def test_a_manifest_with_only_itself_is_still_scanned(tmp_path: Path):
     assert snap["raw_metadata"]["root_packages"] == [{"name": "lodash", "version": "4.17.15", "ecosystem": "npm"}]
 
 
+def test_non_dependency_json_configs_are_ignored(tmp_path: Path):
+    (tmp_path / "nest-cli.json").write_text(
+        '{"$schema":"https://json.schemastore.org/nest-cli","collection":"@nestjs/schematics","sourceRoot":"src"}'
+    )
+    (tmp_path / "tsconfig.json").write_text('{"compilerOptions":{"target":"ES2022"}}')
+    snap = _scan(tmp_path, "package.json", '{"name":"app","version":"1.0.0","dependencies":{"axios":"^1.6.0"}}')
+    names = [c["name"] for c in snap["components"]]
+    assert names == ["axios"]
+    assert "$schema" not in names
+
+
 def test_lowercase_single_filename_is_detected(tmp_path: Path):
     assert is_supported_manifest("cargo.toml")
     assert is_supported_manifest("GEMFILE")

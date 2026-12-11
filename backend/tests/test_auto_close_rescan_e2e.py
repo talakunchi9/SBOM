@@ -145,13 +145,13 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     # Pre-seed separate module & separate app to verify isolation
     other_mod_scan = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_other_mod.project_id, application_id=bound_other_mod.application_id,
+        project_id=bound_other_mod.application_id, application_id=bound_other_mod.module_id,
         project_name="AutoCloseApp", application_name="billing-worker",
         version="1.0.0", deps={"minimist": "1.2.5"}, filename="package.json",
     )
     other_app_scan = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_other_app.project_id, application_id=bound_other_app.application_id,
+        project_id=bound_other_app.application_id, application_id=bound_other_app.module_id,
         project_name="SeparateApp", application_name="core-api",
         version="1.0.0", deps={"minimist": "1.2.5"}, filename="package.json",
     )
@@ -159,7 +159,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     # --- SCAN 1: 10 old components ---
     s1 = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_main.project_id, application_id=bound_main.application_id,
+        project_id=bound_main.application_id, application_id=bound_main.module_id,
         project_name="AutoCloseApp", application_name="core-api",
         version="1.0.0", deps=deps_scan1, filename="package-1-10-old-components.json",
     )
@@ -179,7 +179,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     # --- SCAN 2: 5 fixed, 5 old ---
     s2 = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_main.project_id, application_id=bound_main.application_id,
+        project_id=bound_main.application_id, application_id=bound_main.module_id,
         project_name="AutoCloseApp", application_name="core-api",
         version="1.0.1", deps=deps_scan2, filename="package-2-5-old-components.json",
     )
@@ -212,7 +212,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
         t_row = db.execute(
             """SELECT status, vex_status, owner FROM vulnerability_triage
                WHERE organization_id = 'default' AND UPPER(vulnerability_key) = ?
-                 AND project_name = 'AutoCloseApp' AND application_name = 'core-api'""",
+                 AND application_name = 'AutoCloseApp' AND module_name = 'core-api'""",
             (cve,),
         ).fetchone()
         assert t_row is not None
@@ -265,7 +265,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     # --- SCAN 3: 9 fixed, 1 old (ws@7.4.4) ---
     s3 = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_main.project_id, application_id=bound_main.application_id,
+        project_id=bound_main.application_id, application_id=bound_main.module_id,
         project_name="AutoCloseApp", application_name="core-api",
         version="1.0.2", deps=deps_scan3, filename="package-3-1-old-component.json",
     )
@@ -284,7 +284,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     t_manual = db.execute(
         """SELECT status, justification FROM vulnerability_triage
            WHERE organization_id = 'default' AND UPPER(vulnerability_key) = ?
-             AND project_name = 'AutoCloseApp'""",
+             AND application_name = 'AutoCloseApp'""",
         (manual_cve,),
     ).fetchone()
     assert t_manual["status"] == "Fixed"
@@ -305,7 +305,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
     ).fetchone()[0]
     s3_repeat = _submit_and_run_local_scan(
         app, client, org="default",
-        project_id=bound_main.project_id, application_id=bound_main.application_id,
+        project_id=bound_main.application_id, application_id=bound_main.module_id,
         project_name="AutoCloseApp", application_name="core-api",
         version="1.0.3", deps=deps_scan3, filename="package-3-1-old-component.json",
     )
@@ -324,7 +324,7 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
         with pytest.raises(TerminalError):
             _submit_and_run_local_scan(
                 app, client, org="default",
-                project_id=bound_main.project_id, application_id=bound_main.application_id,
+                project_id=bound_main.application_id, application_id=bound_main.module_id,
                 project_name="AutoCloseApp", application_name="core-api",
                 version="1.0.4", deps={k: v for k, v in deps_scan3.items() if k != "ws"},
                 filename="package-all-fixed.json",
@@ -352,9 +352,9 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
         json.dumps(
             {
                 "catalog": {
-                    "AutoCloseApp_core_api": [bound_main.project_id, bound_main.application_id],
-                    "AutoCloseApp_billing_worker": [bound_other_mod.project_id, bound_other_mod.application_id],
-                    "SeparateApp_core_api": [bound_other_app.project_id, bound_other_app.application_id],
+                    "AutoCloseApp_core_api": [bound_main.application_id, bound_main.module_id],
+                    "AutoCloseApp_billing_worker": [bound_other_mod.application_id, bound_other_mod.module_id],
+                    "SeparateApp_core_api": [bound_other_app.application_id, bound_other_app.module_id],
                 },
                 "scan1": {"id": s1["id"], "sbom_id": s1["snapshot_id"], "cves": len(s1_cves), "sample": sorted(s1_cves)[:5]},
                 "scan2": {"id": s2["id"], "sbom_id": s2["snapshot_id"], "cves": len(s2_cves), "auto_closed": len(disappeared_after_s2)},

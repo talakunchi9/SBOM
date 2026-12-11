@@ -79,7 +79,7 @@ export const GlobalSearchModal: React.FC = () => {
         navigate(`/software-inventory?q=${encodeURIComponent(result.name)}&project=${encodeURIComponent(result.project)}`);
         break;
       case 'project':
-        navigate(`/software-inventory/projects?q=${encodeURIComponent(result.name)}`);
+        navigate(`/software-inventory/applications?q=${encodeURIComponent(result.name)}`);
         break;
     }
 

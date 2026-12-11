@@ -64,7 +64,7 @@ export const Compliance: React.FC = () => {
                 onChange={(e) => setScopedProject(e.target.value)}
                 className="appearance-none pl-8 pr-7 py-2 text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer whitespace-nowrap"
               >
-                <option value="all">All Projects (Org Scope)</option>
+                <option value="all">All Applications (Org Scope)</option>
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 pointer-events-none" />
             </div>

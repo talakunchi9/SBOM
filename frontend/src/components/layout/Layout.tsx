@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopHeader } from './TopHeader';
 import { GlobalSearchModal } from '../common/GlobalSearchModal';
-import { AddProjectModal } from '../common/AddProjectModal';
+import { AddApplicationModal } from '../common/AddApplicationModal';
 import { AddDependencyModal } from '../common/AddDependencyModal';
 import { VulnerabilityDrawer } from '../common/VulnerabilityDrawer';
 import { ToastContainer } from '../common/Toast';
@@ -43,7 +43,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       {/* Global Modals & Drawers */}
       <GlobalSearchModal />
-      <AddProjectModal />
+      <AddApplicationModal />
       <AddDependencyModal />
       <VulnerabilityDrawer />
       <ToastContainer />

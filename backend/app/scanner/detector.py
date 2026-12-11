@@ -100,6 +100,25 @@ SOURCE_EXT_ECOSYSTEM = {
 }
 
 
+IGNORED_JSON_CONFIGS = {
+    "nest-cli.json",
+    "tsconfig.json",
+    "jsconfig.json",
+    "angular.json",
+    "nx.json",
+    "turbo.json",
+    "lerna.json",
+    "vercel.json",
+    "netlify.json",
+    "components.json",
+    ".eslintrc.json",
+    ".prettierrc.json",
+    "launch.json",
+    "settings.json",
+    "extensions.json",
+}
+
+
 def match_file(base: str) -> tuple[str, str, int] | None:
     found = BY_FILENAME.get(base) or _BY_LOWER.get(base.lower())
     if found:
@@ -116,6 +135,8 @@ def match_file(base: str) -> tuple[str, str, int] | None:
     if lower.endswith(".xml") and ("bom" in lower or "cyclonedx" in lower or lower.endswith(".cdx.xml")):
         return ("CYCLONEDX_XML", "cyclonedx", 6)
     if lower.endswith(".json"):
+        if lower in IGNORED_JSON_CONFIGS or (lower.startswith("tsconfig.") and lower.endswith(".json")):
+            return None
         return ("JSON_MANIFEST", "generic", 3)
     return None
 

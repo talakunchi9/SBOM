@@ -88,7 +88,7 @@ class Orchestrator:
 
     def create_scan(self, data: dict) -> dict:
         org = data.get("organization_id") or ""
-        target_app = data.get("catalog_project_id") or data.get("project_id") or ""
+        target_app = data.get("catalog_application_id") or data.get("application_id") or data.get("application_name") or data.get("catalog_project_id") or data.get("project_id") or ""
         if self._is_app_decommissioned(org, target_app):
             raise ApplicationDecommissionedError("Application is decommissioned. Mark it Active first.")
         bom_type = data.get("bom_type") or "SBOM"
@@ -114,12 +114,17 @@ class Orchestrator:
                 existing["outcome"] = "existing"
             return existing
         now = utcnow()
+        app_id_val = data.get("application_id") or data.get("application_name") or data.get("project_id") or ""
+        app_name_val = data.get("application_name") or app_id_val
+        mod_id_val = data.get("module_id") or data.get("module_name") or ""
+        mod_name_val = data.get("module_name") or mod_id_val
         scan = {
             "id": str(uuid.uuid4()),
             "organization_id": data["organization_id"],
-            "project_id": data.get("project_id") or "",
-            "application_id": data.get("application_id") or "",
-            "application_name": data.get("application_name") or "",
+            "application_id": app_id_val,
+            "application_name": app_name_val,
+            "module_id": mod_id_val,
+            "module_name": mod_name_val,
             "application_version": data.get("application_version") or "UNKNOWN",
             "version_strategy": data.get("version_strategy") or "VERSION_MANUAL",
             "bom_type": bom_type,
@@ -152,7 +157,7 @@ class Orchestrator:
 
     def rescan(self, scan: dict) -> dict:
         org = scan.get("organization_id") or ""
-        target_app = scan.get("catalog_project_id") or scan.get("project_id") or ""
+        target_app = scan.get("catalog_application_id") or scan.get("application_name") or scan.get("application_id") or ""
         if self._is_app_decommissioned(org, target_app):
             raise RescanError("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.")
         if scan["status"] not in ("COMPLETED", "FAILED", "DEAD_LETTER", "CANCELLED"):
@@ -229,8 +234,10 @@ class Orchestrator:
                 snap.update(
                     {
                         "organization_id": scan["organization_id"],
-                        "project_id": scan["project_id"],
                         "application_id": scan["application_id"],
+                        "application_name": scan.get("application_name") or scan["application_id"],
+                        "module_id": scan["module_id"],
+                        "module_name": scan.get("module_name") or scan["module_id"],
                         "scan_id": scan["id"],
                         "bom_type": scan["bom_type"],
                         "application_version": scan["application_version"],
@@ -313,12 +320,13 @@ class Orchestrator:
             organization_id=scan["organization_id"],
             scan_id=scan["id"],
             metadata={
-                "project_id": scan.get("project_id") or "",
-                "module_name": scan.get("application_name") or scan.get("application_id") or "",
+                "application_id": scan.get("application_id") or "",
+                "application_name": scan.get("application_name") or scan.get("application_id") or "",
+                "module_name": scan.get("module_name") or scan.get("module_id") or "",
                 "components": added,
                 "existing_versions": skipped,
                 "auto_closed": auto_closed,
-                "summary": f"Scan completed for {scan.get('project_id') or ''} / {scan.get('application_name') or scan.get('application_id') or ''} ({added} components, {auto_closed} auto-closed)",
+                "summary": f"Scan completed for {scan.get('application_name') or scan.get('application_id') or ''} / {scan.get('module_name') or scan.get('module_id') or ''} ({added} components, {auto_closed} auto-closed)",
             },
         )
         METRICS.add("components_discovered", len(snap.get("components") or []))
@@ -329,8 +337,13 @@ class Orchestrator:
             return
         db = self.boms.db
         org_id = scan.get("organization_id") or "default"
-        project_name = scan.get("project_id") or ""
-        app_name = scan.get("application_name") or scan.get("application_id") or ""
+        has_mod = bool(scan.get("module_id") or scan.get("module_name"))
+        if scan.get("project_id") and not has_mod:
+            app_name = scan.get("project_id") or ""
+            mod_name = scan.get("application_name") or scan.get("application_id") or ""
+        else:
+            app_name = scan.get("application_name") or scan.get("application_id") or ""
+            mod_name = scan.get("module_name") or scan.get("module_id") or ""
         scan_id = scan.get("id") or ""
         ver = scan.get("application_version") or ""
         comp_by_id = {str(c.get("id") or ""): c for c in (snap.get("components") or [])}
@@ -361,13 +374,13 @@ class Orchestrator:
                 event_type="VULN_DETECTED",
                 entity_type="CVE",
                 entity_id=cve,
-                application_name=project_name,
-                module_name=app_name,
+                application_name=app_name,
+                module_name=mod_name,
                 scan_id=scan_id,
                 actor="SYSTEM",
                 previous_status="",
                 new_status="Open",
-                summary=f"{cve} detected in {comp_label or project_name}",
+                summary=f"{cve} detected in {comp_label or app_name}",
                 reason=f"Detected during scan {ver or scan_id[:8]}",
                 source="Scan",
                 metadata={
@@ -387,55 +400,62 @@ class Orchestrator:
             return 0
         db = self.boms.db
         org_id = scan.get("organization_id") or "default"
-        project_name = scan.get("project_id") or ""
-        app_name = scan.get("application_id") or ""
-        if not project_name:
+        has_mod = bool(scan.get("module_id") or scan.get("module_name"))
+        if scan.get("project_id") and not has_mod:
+            app_name = scan.get("project_id") or ""
+            mod_name = scan.get("application_name") or scan.get("application_id") or ""
+        else:
+            app_name = scan.get("application_name") or scan.get("application_id") or ""
+            mod_name = scan.get("module_name") or scan.get("module_id") or ""
+        if not app_name:
             return 0
 
         scan_meta = db.execute(
-            "SELECT catalog_project_id, catalog_application_id FROM scans WHERE id = ?",
+            "SELECT catalog_application_id, catalog_module_id FROM scans WHERE id = ?",
             (scan["id"],),
         ).fetchone()
-        cat_proj_id = str(scan_meta["catalog_project_id"] or "").strip() if scan_meta else ""
         cat_app_id = str(scan_meta["catalog_application_id"] or "").strip() if scan_meta else ""
+        cat_mod_id = str(scan_meta["catalog_module_id"] or "").strip() if scan_meta else ""
 
-        proj_clause = (
-            "(s.catalog_project_id = ? OR LOWER(s.project_id) = LOWER(?))"
-            if cat_proj_id
-            else "LOWER(s.project_id) = LOWER(?)"
+        app_clause = (
+            "(s.catalog_application_id = ? OR LOWER(s.application_name) = LOWER(?) OR LOWER(s.application_id) = LOWER(?))"
+            if cat_app_id
+            else "(LOWER(s.application_name) = LOWER(?) OR LOWER(s.application_id) = LOWER(?))"
         )
-        proj_params: list[Any] = [cat_proj_id, project_name] if cat_proj_id else [project_name]
+        app_params: list[Any] = [cat_app_id, app_name, app_name] if cat_app_id else [app_name, app_name]
 
-        if cat_app_id:
-            app_clause = "(s.catalog_application_id = ? OR LOWER(s.application_id) = LOWER(?))"
-            app_params: list[Any] = [cat_app_id, app_name]
-        elif app_name:
-            app_clause = "LOWER(s.application_id) = LOWER(?)"
-            app_params = [app_name]
+        if cat_mod_id:
+            mod_clause = "(s.catalog_module_id = ? OR LOWER(s.module_name) = LOWER(?) OR LOWER(s.module_id) = LOWER(?))"
+            mod_params: list[Any] = [cat_mod_id, mod_name, mod_name]
+        elif mod_name:
+            mod_clause = "(LOWER(s.module_name) = LOWER(?) OR LOWER(s.module_id) = LOWER(?))"
+            mod_params = [mod_name, mod_name]
         else:
-            app_clause = "1=1"
-            app_params = []
+            mod_clause = "1=1"
+            mod_params = []
 
         prior_row = db.execute(
-            f"""SELECT s.id AS sbom_id, s.scan_id, s.project_id AS prior_project_name, s.application_id AS prior_app_name
+            f"""SELECT s.id AS sbom_id, s.scan_id,
+                       COALESCE(NULLIF(s.application_name, ''), s.application_id) AS prior_app_name,
+                       COALESCE(NULLIF(s.module_name, ''), s.module_id) AS prior_mod_name
                 FROM sboms s
                 JOIN scans sc ON sc.id = s.scan_id
                 WHERE s.organization_id = ?
-                  AND {proj_clause}
                   AND {app_clause}
+                  AND {mod_clause}
                   AND LOWER(sc.scan_status) = 'completed'
                   AND s.id != ?
                 ORDER BY s.generated_at DESC
                 LIMIT 1""",
-            (org_id, *proj_params, *app_params, snap["id"]),
+            (org_id, *app_params, *mod_params, snap["id"]),
         ).fetchone()
 
         if not prior_row:
             return 0
 
         prior_sbom_id = prior_row["sbom_id"]
-        prior_project_name = prior_row["prior_project_name"] or project_name
         prior_app_name = prior_row["prior_app_name"] or app_name
+        prior_mod_name = prior_row["prior_mod_name"] or mod_name
 
         curr_findings = db.execute(
             """SELECT DISTINCT UPPER(v.vulnerability_key) AS vuln_key
@@ -455,11 +475,11 @@ class Orchestrator:
                LEFT JOIN vulnerability_triage t
                  ON UPPER(t.vulnerability_key) = UPPER(v.vulnerability_key)
                 AND t.organization_id = ?
-                AND (LOWER(t.project_name) = LOWER(?) OR LOWER(t.project_name) = LOWER(?) OR t.project_name = '')
                 AND (LOWER(t.application_name) = LOWER(?) OR LOWER(t.application_name) = LOWER(?) OR t.application_name = '')
+                AND (LOWER(t.module_name) = LOWER(?) OR LOWER(t.module_name) = LOWER(?) OR t.module_name = '')
                WHERE f.sbom_id = ?
                  AND LOWER(COALESCE(t.status, f.status, 'Open')) = 'open'""",
-            (org_id, project_name, prior_project_name, app_name, prior_app_name, prior_sbom_id),
+            (org_id, app_name, prior_app_name, mod_name, prior_mod_name, prior_sbom_id),
         ).fetchall()
 
         closed_count = 0
@@ -478,10 +498,10 @@ class Orchestrator:
 
                     db.execute(
                         """INSERT INTO vulnerability_triage (
-                             id, organization_id, vulnerability_key, project_name, application_name, module_name,
+                             id, organization_id, vulnerability_key, application_name, module_name,
                              status, vex_status, justification, owner, updated_at
-                           ) VALUES (?, ?, ?, ?, ?, ?, 'Fixed', 'fixed', ?, 'SYSTEM', CURRENT_TIMESTAMP)
-                           ON CONFLICT (organization_id, vulnerability_key, project_name, application_name)
+                           ) VALUES (?, ?, ?, ?, ?, 'Fixed', 'fixed', ?, 'SYSTEM', CURRENT_TIMESTAMP)
+                           ON CONFLICT (organization_id, vulnerability_key, application_name, module_name)
                            DO UPDATE SET
                              status = 'Fixed',
                              vex_status = 'fixed',
@@ -489,19 +509,19 @@ class Orchestrator:
                              owner = 'SYSTEM',
                              updated_at = CURRENT_TIMESTAMP
                            WHERE LOWER(vulnerability_triage.status) = 'open'""",
-                        (triage_id, org_id, vuln_key, project_name, app_name, app_name, justification),
+                        (triage_id, org_id, vuln_key, app_name, mod_name, justification),
                     )
 
-                    # Update ALL prior open findings for this CVE in the same project+module (not only prior_sbom_id)
+                    # Update ALL prior open findings for this CVE in the same application+module
                     db.execute(
                         f"""UPDATE findings SET status = 'Fixed', vex_status = 'fixed', updated_at = CURRENT_TIMESTAMP
                            WHERE vulnerability_id IN (SELECT id FROM vulnerabilities WHERE UPPER(vulnerability_key) = ?)
                              AND LOWER(COALESCE(status, 'Open')) = 'open'
                              AND sbom_id IN (
                                SELECT s.id FROM sboms s
-                               WHERE s.organization_id = ? AND {proj_clause} AND {app_clause}
+                               WHERE s.organization_id = ? AND {app_clause} AND {mod_clause}
                              )""",
-                        (vuln_key, org_id, *proj_params, *app_params),
+                        (vuln_key, org_id, *app_params, *mod_params),
                     )
 
                     db.execute(
@@ -509,7 +529,7 @@ class Orchestrator:
                              id, organization_id, application_id, module_id, component_name, component_version,
                              action, reason, changed_by, created_at
                            ) VALUES (?, ?, ?, ?, ?, ?, 'AUTO_SCAN_CLOSE', ?, 'SYSTEM', CURRENT_TIMESTAMP)""",
-                        (str(uuid.uuid4()), org_id, project_name, app_name, row["comp_name"], row["comp_version"], justification),
+                        (str(uuid.uuid4()), org_id, app_name, mod_name, row["comp_name"], row["comp_version"], justification),
                     )
 
                     record_audit(
@@ -518,8 +538,8 @@ class Orchestrator:
                         event_type="VULN_AUTO_CLOSED",
                         entity_type="CVE",
                         entity_id=vuln_key,
-                        application_name=project_name,
-                        module_name=app_name,
+                        application_name=app_name,
+                        module_name=mod_name,
                         scan_id=scan["id"],
                         actor="SYSTEM",
                         previous_status="Open",
@@ -565,7 +585,8 @@ def idempotency_key(data: dict, scanner_name: str, scanner_version: str) -> str:
     payload = data.get("source_payload") or {}
     parts = [
         data.get("organization_id") or "",
-        data.get("application_id") or "",
+        data.get("application_id") or data.get("application_name") or data.get("project_id") or "",
+        data.get("module_id") or data.get("module_name") or "",
         data.get("bom_type") or "SBOM",
         data.get("source_type") or "",
         str(payload.get("repository_url") or ""),

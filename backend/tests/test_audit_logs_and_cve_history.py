@@ -160,19 +160,19 @@ def test_centralized_audit_logs_and_cve_history_end_to_end():
     # Test A: Initial detection scan on AuditApp / api-svc (3 CVEs) & isolation targets
     s_worker = _submit_and_run_scan(
         app, client, org="default",
-        project_id=bound_worker.project_id, application_id=bound_worker.application_id,
+        project_id=bound_worker.application_id, application_id=bound_worker.module_id,
         project_name="AuditApp", application_name="worker-svc",
         version="1.0.0", deps={"minimist": "1.2.5"},
     )
     s_other = _submit_and_run_scan(
         app, client, org="default",
-        project_id=bound_other.project_id, application_id=bound_other.application_id,
+        project_id=bound_other.application_id, application_id=bound_other.module_id,
         project_name="OtherApp", application_name="api-svc",
         version="1.0.0", deps={"minimist": "1.2.5"},
     )
     s1 = _submit_and_run_scan(
         app, client, org="default",
-        project_id=bound_api.project_id, application_id=bound_api.application_id,
+        project_id=bound_api.application_id, application_id=bound_api.module_id,
         project_name="AuditApp", application_name="api-svc",
         version="1.0.0", deps={"lodash": "4.17.15", "minimist": "1.2.5", "ws": "7.4.4"},
     )
@@ -236,7 +236,7 @@ def test_centralized_audit_logs_and_cve_history_end_to_end():
     # Test D: Rescan fixes minimist (Open -> Fixed automatically), while ws (Accepted) & lodash (Fixed) are preserved
     s2 = _submit_and_run_scan(
         app, client, org="default",
-        project_id=bound_api.project_id, application_id=bound_api.application_id,
+        project_id=bound_api.application_id, application_id=bound_api.module_id,
         project_name="AuditApp", application_name="api-svc",
         version="1.0.1", deps={"lodash": "4.17.21", "minimist": "1.2.8", "ws": "8.18.0"},
     )
@@ -244,7 +244,7 @@ def test_centralized_audit_logs_and_cve_history_end_to_end():
 
     # minimist (CVE-2021-44906) should be auto-closed to Fixed by SYSTEM
     t_min = db.execute(
-        "SELECT status, owner FROM vulnerability_triage WHERE vulnerability_key='CVE-2021-44906' AND project_name='AuditApp' AND application_name='api-svc'"
+        "SELECT status, owner FROM vulnerability_triage WHERE vulnerability_key='CVE-2021-44906' AND application_name='AuditApp' AND module_name='api-svc'"
     ).fetchone()
     assert t_min["status"] == "Fixed"
     assert t_min["owner"] == "SYSTEM"
@@ -262,7 +262,7 @@ def test_centralized_audit_logs_and_cve_history_end_to_end():
 
     # Accepted ws (CVE-2021-32640) must NOT be overwritten to Fixed by auto-close
     t_ws = db.execute(
-        "SELECT status FROM vulnerability_triage WHERE vulnerability_key='CVE-2021-32640' AND project_name='AuditApp' AND application_name='api-svc'"
+        "SELECT status FROM vulnerability_triage WHERE vulnerability_key='CVE-2021-32640' AND application_name='AuditApp' AND module_name='api-svc'"
     ).fetchone()
     assert t_ws["status"] == "Accepted"
 
@@ -280,7 +280,7 @@ def test_centralized_audit_logs_and_cve_history_end_to_end():
     with pytest.raises(TerminalError):
         _submit_and_run_scan(
             app, client, org="default",
-            project_id=bound_worker.project_id, application_id=bound_worker.application_id,
+            project_id=bound_worker.application_id, application_id=bound_worker.module_id,
             project_name="AuditApp", application_name="worker-svc",
             version="1.0.1", deps={"minimist": "1.2.8"},
         )

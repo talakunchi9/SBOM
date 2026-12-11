@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.projects.dashboard import list_projects
+from app.applications.dashboard import list_applications as list_projects
 from app.vulnerabilities.provider import VulnProvider
 
 

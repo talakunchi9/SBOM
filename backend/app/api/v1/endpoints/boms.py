@@ -77,7 +77,7 @@ def scan_export(scan_id: str, request: Request, format: str = "cyclonedx-json"):
     if bulk is not None:
         format_name = request.query_params.get("format", format)
         child_rows = db.execute(
-            """SELECT s.sbom_id, s.project_id, s.application_name, s.application_version
+            """SELECT s.sbom_id, s.application_id, s.application_name, s.module_id, s.module_name, s.application_version
                FROM scans s
                WHERE s.bulk_scan_id = ? AND s.sbom_id IS NOT NULL AND s.scan_status = 'COMPLETED'""",
             (scan_id,),
@@ -90,8 +90,11 @@ def scan_export(scan_id: str, request: Request, format: str = "cyclonedx-json"):
         composite = {
             "id": scan_id,
             "organization_id": org,
+            "application_id": bulk.get("application_id") or bulk.get("project_id") or "Bulk Scan",
+            "application_name": bulk.get("bulk_name") or bulk.get("application_id") or bulk.get("project_id") or "Bulk Scan",
+            "module_id": bulk.get("bulk_name") or "Bulk Scan",
+            "module_name": bulk.get("bulk_name") or "Bulk Scan",
             "project_id": bulk.get("project_id") or "Bulk Scan",
-            "application_id": bulk.get("project_id") or "Bulk Scan",
             "application_version": f"{len(snapshots)} items",
             "scanner_name": "bom-engine",
             "scanner_version": "sbom-engine-1.0.0",
@@ -114,7 +117,7 @@ def scan_export(scan_id: str, request: Request, format: str = "cyclonedx-json"):
             return error_response("UNSUPPORTED_FORMAT", "unsupported format", rid, 400)
 
         # Use application name for user-friendly export filenames without UUIDs
-        app_label = bulk.get("project_id") or "application"
+        app_label = bulk.get("bulk_name") or bulk.get("application_id") or bulk.get("project_id") or "application"
         filename = export_filename(app_label, format_name)
         headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
         return Response(payload, media_type=content_type, headers=headers)
@@ -145,7 +148,7 @@ def export_bom(bom_id: str, request: Request, format: str = "cyclonedx-json"):
         return error_response("UNSUPPORTED_FORMAT", "unsupported format", rid, 400)
 
     # Use application name for user-friendly export filenames without UUIDs
-    app_label = snap.get("project_id") or snap.get("application_id") or "application"
+    app_label = snap.get("application_name") or snap.get("application_id") or snap.get("module_name") or "application"
     filename = export_filename(app_label, format)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     record_audit(
@@ -154,8 +157,8 @@ def export_bom(bom_id: str, request: Request, format: str = "cyclonedx-json"):
         event_type="SBOM_EXPORTED",
         entity_type="SBOM",
         entity_id=bom_id,
-        application_name=str(snap.get("project_id") or ""),
-        module_name=str(snap.get("application_id") or ""),
+        application_name=str(snap.get("application_name") or snap.get("application_id") or ""),
+        module_name=str(snap.get("module_name") or snap.get("module_id") or ""),
         scan_id=str(snap.get("scan_id") or ""),
         actor=get_current_actor(request=request),
         summary=f"Exported SBOM in {format} format ({filename})",

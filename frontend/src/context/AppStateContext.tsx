@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
 import {
+  Application,
   Project,
   Vulnerability,
   SBOMComponent,
@@ -12,12 +13,8 @@ import {
   VexStatus,
 } from '../types';
 import {
-  initialProjects,
-  initialVulnerabilities,
-  initialComponents,
   initialTickets,
   initialPolicies,
-  initialScansHistory,
   initialTimelineEvents,
   initialUsers,
 } from '../data/mockData';
@@ -91,6 +88,7 @@ export interface ToastMessage {
 }
 
 interface AppStateContextType {
+  applications: Application[];
   projects: Project[];
   vulnerabilities: Vulnerability[];
   components: SBOMComponent[];
@@ -106,6 +104,8 @@ interface AppStateContextType {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   
+  addApplicationModalOpen: boolean;
+  setAddApplicationModalOpen: (open: boolean) => void;
   addProjectModalOpen: boolean;
   setAddProjectModalOpen: (open: boolean) => void;
   
@@ -156,6 +156,7 @@ interface AppStateContextType {
   rescanScan: (job: ScanJob) => Promise<void>;
   cancelScan: (job: ScanJob) => Promise<void>;
   
+  addApplication: (newApp: Partial<Application>) => Promise<void>;
   addProject: (newProj: Partial<Project>) => Promise<void>;
   addComponent: (newComp: Partial<SBOMComponent>, reason?: string) => Promise<void>;
   addComponents: (items: Partial<SBOMComponent>[], reason?: string) => Promise<void>;
@@ -335,7 +336,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const [scans, inventory, projectsDashboard, scopedVulns] = await Promise.all([
         fetchScans ? api.listScans({ include_decommissioned: true }).catch(() => null) : Promise.resolve(null),
         fetchInventory ? api.listInventoryComponents({ include_decommissioned: showDecommissioned }).catch(() => [] as api.ApiInventoryComponent[]) : Promise.resolve([] as api.ApiInventoryComponent[]),
-        fetchProjects ? api.listProjects({ include_decommissioned: true }).catch(() => null) : Promise.resolve(null),
+        fetchProjects ? api.listApplications({ include_decommissioned: true }).catch(() => null) : Promise.resolve(null),
         fetchScans ? api.listScopedVulnerabilities({ scope: 'latest', include_decommissioned: showDecommissioned }).catch(() => null) : Promise.resolve(null),
       ]);
 
@@ -386,25 +387,27 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (scans?.length) {
         const completed = [...scans].reverse().filter(s => (s.status || '').toUpperCase() === 'COMPLETED' && s.id);
         const scanStatsMap = new Map<string, { componentsFound: number; cvesFound: number; criticals: number; highs: number; mediums: number; lows: number }>();
-        for (const done of completed) {
-          try {
-            const stats = await loadScanResults(done.id, done.project_id || done.application_name || '', done.application_name || '', { skipVulns: Boolean(scopedVulns?.items), skipComponents: true });
-            scanStatsMap.set(done.id, {
-              componentsFound: stats.components,
-              cvesFound: stats.cves,
-              criticals: stats.criticals,
-              highs: stats.highs,
-              mediums: stats.mediums,
-              lows: stats.lows,
-            });
-            const sLife = ((done as any).lifecycle_status || '').toLowerCase().trim();
-            const projKey = (done.project_id || done.application_name || '').toLowerCase().trim();
-            const isDecom = sLife === 'decommissioned' || sLife === 'inactive' || decommProjectNames.has(projKey);
-            if (showDecommissioned || !isDecom) {
-              scanDecorated.push(...stats.decoratedComponents);
-            }
-          } catch {}
-        }
+        await Promise.all(
+          completed.map(async (done) => {
+            try {
+              const stats = await loadScanResults(done.id, done.project_id || done.application_name || '', done.application_name || '', { skipVulns: Boolean(scopedVulns?.items), skipComponents: true });
+              scanStatsMap.set(done.id, {
+                componentsFound: stats.components,
+                cvesFound: stats.cves,
+                criticals: stats.criticals,
+                highs: stats.highs,
+                mediums: stats.mediums,
+                lows: stats.lows,
+              });
+              const sLife = ((done as any).lifecycle_status || '').toLowerCase().trim();
+              const projKey = (done.project_id || done.application_name || '').toLowerCase().trim();
+              const isDecom = sLife === 'decommissioned' || sLife === 'inactive' || decommProjectNames.has(projKey);
+              if (showDecommissioned || !isDecom) {
+                scanDecorated.push(...stats.decoratedComponents);
+              }
+            } catch {}
+          }),
+        );
         if (completed.length) setLatestScanId(completed[completed.length - 1].id);
 
         const jobs = scans.map((scan) => {
@@ -956,14 +959,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const addProject = async (newProj: Partial<Project>) => {
     const name = newProj.name?.trim() || 'new-service';
     const component = newProj.component?.trim() || `${name}-svc`;
-    const created = await api.createCatalogProject({
+    const created = await api.createCatalogApplication({
       name,
-      applications: component ? [component] : [],
+      modules: component ? [component] : [],
     });
     const proj: Project = {
       id: created.id,
       name: created.name,
-      component: created.applications[0]?.name || component,
+      component: created.modules[0]?.name || component,
       version: newProj.version || 'v1.0.0',
       riskScore: newProj.riskScore || 3.0,
       riskLevel: newProj.riskLevel || 'Low',
@@ -1535,6 +1538,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   return (
     <AppStateContext.Provider
       value={{
+        applications: projects,
         projects,
         vulnerabilities,
         components,
@@ -1547,6 +1551,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setSearchModalOpen,
         searchQuery,
         setSearchQuery,
+        addApplicationModalOpen: addProjectModalOpen,
+        setAddApplicationModalOpen: setAddProjectModalOpen,
         addProjectModalOpen,
         setAddProjectModalOpen,
         addDependencyModalOpen,
@@ -1563,6 +1569,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         startScan,
         rescanScan,
         cancelScan,
+        addApplication: addProject,
         addProject,
         addComponent,
         addComponents,

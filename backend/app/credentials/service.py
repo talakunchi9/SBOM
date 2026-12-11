@@ -160,7 +160,7 @@ class Audit:
             event_type=kind_u,
             entity_type=entity_type,
             entity_id=entity_id,
-            application_name=str(meta.get("project_id") or meta.get("application_name") or ""),
+            application_name=str(meta.get("application_name") or meta.get("project_id") or ""),
             module_name=str(meta.get("module_name") or meta.get("application_id") or ""),
             scan_id=scan_id or "",
             actor=actor,

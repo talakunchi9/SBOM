@@ -43,7 +43,7 @@ import {
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
 import type { ScanJob } from '../../types';
-import { ProjectApplicationSelect } from '../../components/common/ProjectApplicationSelect';
+import { ApplicationModuleSelect } from '../../components/common/ApplicationModuleSelect';
 import { checkScanDuplicate, type CatalogRecord } from '../../api/client';
 import {
   filesFromDataTransfer,
@@ -206,11 +206,11 @@ export const SecurityScans: React.FC = () => {
   const [newScanStep, setNewScanStep] = useState<'input' | 'review'>('input');
   const [launchFormKey, setLaunchFormKey] = useState(0);
 
-  // Form State: Project Information
-  const [selectedProject, setSelectedProject] = useState<CatalogRecord | null>(null);
+  // Form State: Application & Module Information
   const [selectedApplication, setSelectedApplication] = useState<CatalogRecord | null>(null);
-  const projectName = selectedProject?.name || '';
-  const appService = selectedApplication?.name || '';
+  const [selectedModule, setSelectedModule] = useState<CatalogRecord | null>(null);
+  const applicationName = selectedApplication?.name || '';
+  const moduleName = selectedModule?.name || '';
   const [releaseVersion, setReleaseVersion] = useState('v1.0.0');
   const [description, setDescription] = useState('');
   const [businessOwner, setBusinessOwner] = useState('');
@@ -284,16 +284,16 @@ export const SecurityScans: React.FC = () => {
   const checkDuplicateForFile = async (fileToCheck: File) => {
     try {
       const dup = await checkScanDuplicate({
-        applicationName: projectName.trim(),
-        moduleName: appService.trim(),
+        applicationName: applicationName.trim(),
+        moduleName: moduleName.trim(),
         version: releaseVersion.trim(),
         file: fileToCheck,
       });
       if (dup?.is_duplicate) {
         setDuplicateWarning({
           isOpen: true,
-          appName: dup.application_name || projectName.trim() || 'Existing Application',
-          moduleName: dup.module_name || appService.trim() || 'Existing Module',
+          appName: dup.application_name || applicationName.trim() || 'Existing Application',
+          moduleName: dup.module_name || moduleName.trim() || 'Existing Module',
           version: dup.version || releaseVersion.trim() || 'v1.0.0',
           scannedAt: dup.completed_at ? formatScanTimestamp12h(dup.completed_at) : 'Previously',
           duplicateType: dup.duplicate_type,
@@ -604,8 +604,8 @@ export const SecurityScans: React.FC = () => {
 
   const resetLaunchForm = () => {
     setNewScanStep('input');
-    setSelectedProject(null);
     setSelectedApplication(null);
+    setSelectedModule(null);
     setReleaseVersion('v1.0.0');
     setDescription('');
     setBusinessOwner('');
@@ -723,11 +723,11 @@ export const SecurityScans: React.FC = () => {
   const handleProceedToReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (sourceType !== 'bulk') {
-      if (!projectName.trim() && !selectedProject?.id) {
+      if (!applicationName.trim() && !selectedApplication?.id) {
         addToast({ type: 'warning', title: 'Validation Error', message: 'Application Name is required.' });
         return;
       }
-      if (!appService.trim() && !selectedApplication?.id) {
+      if (!moduleName.trim() && !selectedModule?.id) {
         addToast({ type: 'warning', title: 'Validation Error', message: 'Module / Service is required.' });
         return;
       }
@@ -746,8 +746,8 @@ export const SecurityScans: React.FC = () => {
       // Preflight duplicate check before proceeding
       try {
         const dup = await checkScanDuplicate({
-          applicationName: projectName.trim(),
-          moduleName: appService.trim(),
+          applicationName: applicationName.trim(),
+          moduleName: moduleName.trim(),
           version: releaseVersion.trim(),
           file: localFile,
           folderFiles: localFolder,
@@ -757,8 +757,8 @@ export const SecurityScans: React.FC = () => {
         if (dup?.is_duplicate) {
           setDuplicateWarning({
             isOpen: true,
-            appName: dup.application_name || projectName.trim(),
-            moduleName: dup.module_name || appService.trim(),
+            appName: dup.application_name || applicationName.trim(),
+            moduleName: dup.module_name || moduleName.trim(),
             version: dup.version || releaseVersion.trim(),
             scannedAt: dup.completed_at ? formatScanTimestamp12h(dup.completed_at) : 'Previously',
             duplicateType: dup.duplicate_type,
@@ -899,10 +899,10 @@ export const SecurityScans: React.FC = () => {
     try {
       const firstBulk = bulkProjects.find((row) => !row.rowStatus || row.rowStatus === 'ready') || bulkProjects[0];
       const scanId = await startScan({
-        projectName: sourceType === 'bulk' ? (projectName.trim() || firstBulk?.project || 'Bulk scan') : projectName,
-        appService: sourceType === 'bulk' ? (appService.trim() || firstBulk?.name || '') : appService,
-        projectId: sourceType === 'bulk' ? undefined : selectedProject?.id,
-        applicationId: sourceType === 'bulk' ? undefined : selectedApplication?.id,
+        projectName: sourceType === 'bulk' ? (applicationName.trim() || firstBulk?.project || 'Bulk scan') : applicationName,
+        appService: sourceType === 'bulk' ? (moduleName.trim() || firstBulk?.name || '') : moduleName,
+        projectId: sourceType === 'bulk' ? undefined : selectedApplication?.id,
+        applicationId: sourceType === 'bulk' ? undefined : selectedModule?.id,
         releaseTag: sourceType === 'bulk' ? (releaseVersion.trim() || firstBulk?.version || '') : releaseVersion,
         scanType: sourceType === 'local' ? 'Local Source' : sourceType === 'git' ? 'Remote Git' : 'Bulk Scan',
         source: sourceDesc,
@@ -1276,17 +1276,17 @@ export const SecurityScans: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <ProjectApplicationSelect
+                  <ApplicationModuleSelect
                     variant="scan"
                     required={sourceType !== 'bulk'}
                     projectLabel="APPLICATION NAME"
                     applicationLabel="MODULE / SERVICE"
                     projectHint="Registered software application (e.g. PayFlow, Customer Portal)."
                     applicationHint="Module or microservice (e.g. auth-service, payment-api)."
-                    value={{ project: selectedProject, application: selectedApplication }}
+                    value={{ project: selectedApplication, application: selectedModule }}
                     onChange={({ project, application }) => {
-                      setSelectedProject(project);
-                      setSelectedApplication(application);
+                      setSelectedApplication(project);
+                      setSelectedModule(application);
                     }}
                   />
 
@@ -2238,11 +2238,11 @@ export const SecurityScans: React.FC = () => {
                         <>
                           <div className="flex justify-between">
                             <span className="text-gray-500">Application Name:</span>
-                            <span className="font-bold text-gray-900 dark:text-white">{projectName}</span>
+                            <span className="font-bold text-gray-900 dark:text-white">{applicationName}</span>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-gray-500">Module / Service:</span>
-                            <span className="font-semibold text-gray-900 dark:text-white">{appService}</span>
+                            <span className="font-semibold text-gray-900 dark:text-white">{moduleName}</span>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-gray-500">Release Version:</span>

@@ -56,12 +56,12 @@ def test_snapshot_facts_are_relational_and_round_trip():
         }
     )
     linked = db.execute(
-        """SELECT catalog_project_id, catalog_application_id
+        """SELECT catalog_application_id, catalog_module_id
            FROM scans WHERE id = ?""",
         (scan_id,),
     ).fetchone()
-    assert linked["catalog_project_id"] == bound.project_id
     assert linked["catalog_application_id"] == bound.application_id
+    assert linked["catalog_module_id"] == bound.module_id
 
     component_id = str(uuid.uuid4())
     snapshot_id = str(uuid.uuid4())
@@ -132,14 +132,14 @@ def test_snapshot_facts_are_relational_and_round_trip():
     )
 
     stored = db.execute(
-        """SELECT raw_metadata, facts_normalized, repository_url, commit_sha, catalog_project_id
+        """SELECT raw_metadata, facts_normalized, repository_url, commit_sha, catalog_application_id
            FROM sboms WHERE id = ?""",
         (snapshot_id,),
     ).fetchone()
     assert stored["facts_normalized"] is True
     assert stored["repository_url"] == "https://github.com/acme/payments"
     assert stored["commit_sha"] == "abc123"
-    assert stored["catalog_project_id"] == bound.project_id
+    assert stored["catalog_application_id"] == bound.application_id
     assert "vulnerability_matches" not in json.loads(stored["raw_metadata"])
 
     finding = db.execute(

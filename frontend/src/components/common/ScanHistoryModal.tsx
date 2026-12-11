@@ -44,8 +44,8 @@ export const ScanHistoryModal: React.FC<ScanHistoryModalProps> = ({
     return (scans || [])
       .filter((s) => !s.isBulkAggregate)
       .filter((s) => {
-        const sApp = (s.targetProject || '').toLowerCase().trim();
-        const sMod = (s.appService || '').toLowerCase().trim();
+        const sApp = (s.applicationName || s.targetProject || '').toLowerCase().trim();
+        const sMod = (s.moduleName || s.appService || '').toLowerCase().trim();
         if (appTarget && sApp !== appTarget) return false;
         if (modTarget && modTarget !== 'all' && sMod !== modTarget) return false;
         return true;

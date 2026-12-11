@@ -104,8 +104,10 @@ async def local_scan(
     file: UploadFile | None = File(default=None),
     files: list[UploadFile] | None = File(default=None),
     paths: list[str] | None = Form(default=None),
+    module_name: str = Form(default=""),
     project_name: str = Form(default=""),
     application_name: str = Form(default=""),
+    module_id: str = Form(default=""),
     project_id: str = Form(default=""),
     application_id: str = Form(default=""),
     version: str = Form(default=""),
@@ -190,10 +192,10 @@ async def local_scan(
     try:
         bound = scan_service.bind_scan_target(
             org=org,
-            project_id=project_id,
-            application_id=application_id,
-            project_name=project_name,
-            application_name=application_name,
+            application_id=application_id if (module_id or module_name) else project_id,
+            module_id=module_id or (application_id if not (module_id or module_name) and (project_id or project_name) else ""),
+            application_name=application_name if (module_name or module_id) else project_name,
+            module_name=module_name or (application_name if not (module_name or module_id) and (project_id or project_name) else ""),
             business_owner=business_owner,
             technical_owner=technical_owner,
             development_type=development_type,
@@ -203,9 +205,15 @@ async def local_scan(
     except CatalogError as exc:
         return catalog_error_response(exc, rid)
     if bound is not None:
-        project_name, application_name = bound.project_name, bound.application_name
+        resolved_app_name, resolved_mod_name = bound.application_name, bound.module_name
+        resolved_app_id, resolved_mod_id = bound.application_id, bound.module_id
+    else:
+        resolved_app_name = (application_name if (module_name or module_id) else project_name) or ""
+        resolved_mod_name = module_name or (application_name if not (module_name or module_id) and (project_id or project_name) else "")
+        resolved_app_id = (application_id if (module_id or module_name) else project_id) or resolved_app_name
+        resolved_mod_id = module_id or (application_id if not (module_id or module_name) and (project_id or project_name) else "") or resolved_mod_name
 
-    target_app = project_id or project_name
+    target_app = resolved_app_id or resolved_app_name
     if is_app_decommissioned(request.app.state.db, org, target_app):
         return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 409)
 
@@ -221,9 +229,10 @@ async def local_scan(
         scan = orch.create_scan(
             {
                 "organization_id": org,
-                "project_id": project_name,
-                "application_id": application_name,
-                "application_name": application_name,
+                "application_id": resolved_app_name or resolved_app_id,
+                "application_name": resolved_app_name,
+                "module_id": resolved_mod_name or resolved_mod_id,
+                "module_name": resolved_mod_name,
                 "application_version": app_version,
                 "description": description,
                 "version_strategy": strategy,
@@ -259,22 +268,27 @@ async def github_scan(request: Request):
         validate_repo_url(body.get("repository_url") or "")
     except ValueError as exc:
         return error_response("INVALID_REPOSITORY", str(exc), rid, 400)
-    if not body.get("application_name") and not body.get("application_id"):
-        return error_response("INVALID_INPUT", "application_name is required", rid, 400)
+    if not body.get("module_name") and not body.get("module_id") and not body.get("application_name") and not body.get("application_id"):
+        return error_response("INVALID_INPUT", "module_name or application_name is required", rid, 400)
     org = org_from_request(request)
+    has_module_fields = bool(body.get("module_name") or body.get("module_id"))
+    raw_app_id = (body.get("application_id") or "") if has_module_fields else (body.get("project_id") or "")
+    raw_mod_id = (body.get("module_id") or "") if has_module_fields else (body.get("application_id") or "")
+    raw_app_name = (body.get("application_name") or "") if has_module_fields else (body.get("project_name") or "")
+    raw_mod_name = (body.get("module_name") or "") if has_module_fields else (body.get("application_name") or "")
     try:
         bound = scan_service.bind_scan_target(
             org=org,
-            project_id=body.get("project_id") or "",
-            application_id=body.get("application_id") or "",
-            project_name=body.get("project_name") or "",
-            application_name=body.get("application_name") or "",
+            application_id=raw_app_id,
+            module_id=raw_mod_id,
+            application_name=raw_app_name,
+            module_name=raw_mod_name,
         )
     except CatalogError as exc:
         return catalog_error_response(exc, rid)
-    project_name = bound.project_name if bound else (body.get("project_name") or "")
-    application_name = bound.application_name if bound else body.get("application_name")
-    target_app = body.get("project_id") or project_name
+    resolved_app_name = bound.application_name if bound else raw_app_name
+    resolved_mod_name = bound.module_name if bound else raw_mod_name
+    target_app = raw_app_id or resolved_app_name
     if is_app_decommissioned(request.app.state.db, org, target_app):
         return error_response("APPLICATION_DECOMMISSIONED", "Application is decommissioned. Mark it Active first.", rid, 409)
     version = body.get("version") or ""
@@ -287,9 +301,10 @@ async def github_scan(request: Request):
         scan = orch.create_scan(
             {
                 "organization_id": org,
-                "project_id": project_name,
-                "application_id": application_name,
-                "application_name": application_name,
+                "application_id": resolved_app_name,
+                "application_name": resolved_app_name,
+                "module_id": resolved_mod_name,
+                "module_name": resolved_mod_name,
                 "application_version": version,
                 "description": body.get("description") or "",
                 "version_strategy": strategy,

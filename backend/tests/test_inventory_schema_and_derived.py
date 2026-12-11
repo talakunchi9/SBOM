@@ -136,7 +136,7 @@ def test_05_scans_and_components_constraints():
         
         # Valid scan
         scan_id = conn.execute(
-            """INSERT INTO scans (organization_id, idempotency_key, catalog_project_id, source_type, trigger, generation_context, scan_status)
+            """INSERT INTO scans (organization_id, idempotency_key, catalog_application_id, source_type, trigger, generation_context, scan_status)
                VALUES ('org-a', 'idem-key-1', %s, 'zip', 'CI/CD', 'Source', 'completed') RETURNING id""",
             (app_id,)
         ).fetchone()[0]
@@ -145,13 +145,13 @@ def test_05_scans_and_components_constraints():
         # Invalid trigger
         with pytest.raises(psycopg.Error):
             conn.execute(
-                "INSERT INTO scans (organization_id, catalog_project_id, trigger) VALUES ('org-a', %s, 'BadTrigger')",
+                "INSERT INTO scans (organization_id, catalog_application_id, trigger) VALUES ('org-a', %s, 'BadTrigger')",
                 (app_id,)
             )
 
         # Create an SBOM snapshot for component testing
         sbom_id = conn.execute(
-            """INSERT INTO sboms (organization_id, catalog_project_id, scan_id, bom_type, bom_format_version, scanner_name, scanner_version)
+            """INSERT INTO sboms (organization_id, catalog_application_id, scan_id, bom_type, bom_format_version, scanner_name, scanner_version)
                VALUES ('org-a', %s, %s, 'cyclonedx', '1.5', 'syft', '1.0.0') RETURNING id""",
             (app_id, scan_id)
         ).fetchone()[0]

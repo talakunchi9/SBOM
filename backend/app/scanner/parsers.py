@@ -1632,11 +1632,6 @@ def parse_json_manifest(raw: bytes, rel: str) -> dict:
                 items.append({"name": k, "version": str(v) if isinstance(v, (str, int, float)) else ""})
         elif isinstance(data.get("dependencies"), list):
             items = data["dependencies"]
-        else:
-            # Check if dict of { "pkg": "version" }
-            for k, v in data.items():
-                if isinstance(v, str):
-                    items.append({"name": k, "version": v})
 
     for item in items:
         if not isinstance(item, dict):

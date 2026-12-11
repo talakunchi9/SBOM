@@ -73,25 +73,40 @@ class ScanRepo:
         from app.repositories.facts import resolve_catalog_ids
 
         ensure_organization(self.db, scan["organization_id"])
-        catalog_project_id, catalog_application_id = resolve_catalog_ids(
+        has_module_fields = bool(scan.get("module_id") or scan.get("module_name") or scan.get("catalog_module_id"))
+        if scan.get("project_id") and not has_module_fields:
+            app_ref = scan.get("project_id") or ""
+            app_name_ref = scan.get("project_name") or scan.get("project_id") or ""
+            mod_ref = scan.get("application_id") or scan.get("application_name") or ""
+            mod_name_ref = scan.get("application_name") or scan.get("application_id") or ""
+        else:
+            app_ref = scan.get("application_id") or scan.get("application_name") or scan.get("project_id") or ""
+            app_name_ref = scan.get("application_name") or scan.get("application_id") or scan.get("project_id") or ""
+            mod_ref = scan.get("module_id") or scan.get("module_name") or ""
+            mod_name_ref = scan.get("module_name") or scan.get("module_id") or ""
+        catalog_application_id, catalog_module_id = resolve_catalog_ids(
             self.db,
             scan["organization_id"],
-            scan.get("project_id") or "",
-            scan.get("application_id") or scan.get("application_name") or "",
+            app_ref,
+            mod_name_ref or mod_ref,
         )
+        if not catalog_application_id and (scan.get("catalog_application_id") or scan.get("catalog_project_id")):
+            catalog_application_id = scan.get("catalog_application_id") if has_module_fields else (scan.get("catalog_project_id") or scan.get("catalog_application_id"))
+        if not catalog_module_id and (scan.get("catalog_module_id") or (not has_module_fields and scan.get("catalog_project_id") and scan.get("catalog_application_id"))):
+            catalog_module_id = scan.get("catalog_module_id") or scan.get("catalog_application_id")
         self.db.execute(
             """INSERT INTO scans (
-               id, organization_id, project_id, application_id, application_name,
+               id, organization_id, application_id, application_name, module_id, module_name,
                application_version, version_strategy, bom_type, source_type, scan_status,
                scan_stage, idempotency_key, created_at, bulk_scan_id, bulk_row_number,
-               catalog_project_id, catalog_application_id, repository_url, branch, description)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               catalog_application_id, catalog_module_id, repository_url, branch, description)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                scan["id"], scan["organization_id"], scan["project_id"], scan["application_id"],
-                scan["application_name"], scan["application_version"], scan["version_strategy"],
+                scan["id"], scan["organization_id"], app_ref, app_name_ref, mod_ref, mod_name_ref,
+                scan["application_version"], scan["version_strategy"],
                 scan["bom_type"], scan["source_type"], scan["status"], scan["stage"],
                 scan["idempotency_key"], iso(scan["created_at"]), scan.get("bulk_scan_id") or None,
-                scan.get("bulk_row") or 0, catalog_project_id, catalog_application_id,
+                scan.get("bulk_row") or 0, catalog_application_id, catalog_module_id,
                 scan.get("repository_url") or "", scan.get("branch") or "", scan.get("description") or "",
             ),
         )
@@ -99,14 +114,14 @@ class ScanRepo:
 
     def get_scan(self, scan_id: str) -> dict[str, Any] | None:
         row = self.db.execute(
-            """SELECT s.id, s.organization_id, s.project_id, s.application_id, s.application_name,
+            """SELECT s.id, s.organization_id, s.application_id, s.application_name, s.module_id, s.module_name,
                       s.application_version, s.version_strategy, s.bom_type, s.source_type, s.scan_status,
                       s.scan_stage, s.error_code, s.error_message, s.idempotency_key, s.created_at,
                       s.started_at, s.completed_at, COALESCE(s.bulk_scan_id,''), s.bulk_row_number,
                       COALESCE(s.sbom_id,''), COALESCE(s.description,''),
                       COALESCE(a.lifecycle_status, 'Active') as lifecycle_status
                FROM scans s
-               LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+               LEFT JOIN applications a ON (s.catalog_application_id = a.id OR s.application_id = a.id OR LOWER(s.application_name) = LOWER(a.name) OR LOWER(s.application_id) = LOWER(a.name))
                WHERE s.id = ?""",
             (scan_id,),
         ).fetchone()
@@ -114,7 +129,7 @@ class ScanRepo:
 
     def find_by_key(self, key: str) -> dict[str, Any] | None:
         row = self.db.execute(
-            """SELECT id, organization_id, project_id, application_id, application_name,
+            """SELECT id, organization_id, application_id, application_name, module_id, module_name,
                       application_version, version_strategy, bom_type, source_type, scan_status,
                       scan_stage, error_code, error_message, idempotency_key, created_at,
                       started_at, completed_at, COALESCE(bulk_scan_id,''), bulk_row_number,
@@ -129,7 +144,7 @@ class ScanRepo:
             limit = 100
         decom_filter = "" if include_decommissioned else "AND (COALESCE(a.lifecycle_status, 'Active') <> 'Decommissioned')"
         rows = self.db.execute(
-            f"""SELECT s.id, s.organization_id, s.project_id, s.application_id, s.application_name,
+            f"""SELECT s.id, s.organization_id, s.application_id, s.application_name, s.module_id, s.module_name,
                       s.application_version, s.version_strategy, s.bom_type, s.source_type, s.scan_status,
                       s.scan_stage, s.error_code, s.error_message, s.idempotency_key, s.created_at,
                       s.started_at, s.completed_at, COALESCE(s.bulk_scan_id,''), s.bulk_row_number,
@@ -139,7 +154,7 @@ class ScanRepo:
                       COALESCE(s.branch, '') as branch,
                       COALESCE(a.business_owner, '') as business_owner
                FROM scans s
-               LEFT JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+               LEFT JOIN applications a ON (s.catalog_application_id = a.id OR s.application_id = a.id OR LOWER(s.application_name) = LOWER(a.name) OR LOWER(s.application_id) = LOWER(a.name))
                WHERE s.organization_id = ? AND s.scan_status <> 'IGNORED'
                {decom_filter}
                ORDER BY s.created_at DESC LIMIT ?""",
@@ -252,29 +267,30 @@ def _scan_row(row) -> dict[str, Any]:
     scan = {
         "id": row[0],
         "organization_id": row[1],
-        "project_id": row[2],
-        "application_id": row[3],
-        "application_name": row[4],
-        "application_version": row[5],
-        "version_strategy": row[6],
-        "bom_type": row[7],
-        "source_type": row[8],
-        "status": row[9],
-        "stage": row[10],
-        "error_code": row[11] or "",
-        "error_message": row[12] or "",
-        "idempotency_key": row[13],
-        "created_at": row[14],
-        "started_at": row[15],
-        "completed_at": row[16],
-        "bulk_scan_id": row[17] or "",
-        "bulk_row": row[18] or 0,
-        "snapshot_id": row[19] or "",
-        "description": row[20] if len(row) > 20 and row[20] is not None else "",
-        "lifecycle_status": row[21] if len(row) > 21 and row[21] is not None else "Active",
-        "repository_url": row[22] if len(row) > 22 and row[22] is not None else "",
-        "branch": row[23] if len(row) > 23 and row[23] is not None else "",
-        "business_owner": row[24] if len(row) > 24 and row[24] is not None else "",
+        "application_id": row[2],
+        "application_name": row[3] or row[2],
+        "module_id": row[4],
+        "module_name": row[5] or row[4],
+        "application_version": row[6],
+        "version_strategy": row[7],
+        "bom_type": row[8],
+        "source_type": row[9],
+        "status": row[10],
+        "stage": row[11],
+        "error_code": row[12] or "",
+        "error_message": row[13] or "",
+        "idempotency_key": row[14],
+        "created_at": row[15],
+        "started_at": row[16],
+        "completed_at": row[17],
+        "bulk_scan_id": row[18] or "",
+        "bulk_row": row[19] or 0,
+        "snapshot_id": row[20] or "",
+        "description": row[21] if len(row) > 21 and row[21] is not None else "",
+        "lifecycle_status": row[22] if len(row) > 22 and row[22] is not None else "Active",
+        "repository_url": row[23] if len(row) > 23 and row[23] is not None else "",
+        "branch": row[24] if len(row) > 24 and row[24] is not None else "",
+        "business_owner": row[25] if len(row) > 25 and row[25] is not None else "",
     }
     return scan
 
@@ -284,9 +300,10 @@ def public_scan(scan: dict[str, Any]) -> dict[str, Any]:
         {
             "id": scan["id"],
             "organization_id": scan["organization_id"],
-            "project_id": scan["project_id"],
             "application_id": scan["application_id"],
-            "application_name": scan["application_name"],
+            "application_name": scan.get("application_name") or scan["application_id"],
+            "module_id": scan["module_id"],
+            "module_name": scan.get("module_name") or scan["module_id"],
             "application_version": scan["application_version"],
             "version_strategy": scan["version_strategy"],
             "bom_type": scan["bom_type"],
@@ -519,14 +536,18 @@ class BomRepo:
             self._drop_prior_snapshots(snap.get("scan_id") or "")
             self.db.execute(
                 """INSERT INTO sboms (
-                   id, organization_id, project_id, application_id, scan_id, bom_type,
+                   id, organization_id, application_id, application_name, module_id, module_name, scan_id, bom_type,
                    application_version, version_strategy, repository_url, repository_branch,
                    commit_sha, commit_author, commit_email, commit_message, scanner_name,
                    scanner_version, bom_format_version, generated_at, raw_metadata)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    snap["id"], snap.get("organization_id") or "", snap.get("project_id") or "",
-                    snap.get("application_id") or "", snap.get("scan_id") or "", snap.get("bom_type") or "SBOM",
+                    snap["id"], snap.get("organization_id") or "",
+                    snap.get("project_id") if (snap.get("project_id") and not (snap.get("module_id") or snap.get("module_name"))) else (snap.get("application_id") or snap.get("application_name") or ""),
+                    snap.get("project_id") if (snap.get("project_id") and not (snap.get("module_id") or snap.get("module_name"))) else (snap.get("application_name") or snap.get("application_id") or ""),
+                    (snap.get("application_id") or snap.get("application_name") or "") if (snap.get("project_id") and not (snap.get("module_id") or snap.get("module_name"))) else (snap.get("module_id") or snap.get("module_name") or ""),
+                    (snap.get("application_name") or snap.get("application_id") or "") if (snap.get("project_id") and not (snap.get("module_id") or snap.get("module_name"))) else (snap.get("module_name") or snap.get("module_id") or ""),
+                    snap.get("scan_id") or "", snap.get("bom_type") or "SBOM",
                     snap.get("application_version") or "", snap.get("version_strategy") or "",
                     snap.get("repository_url") or "", snap.get("repository_branch") or "",
                     snap.get("commit_sha") or "", snap.get("commit_author") or "", snap.get("commit_email") or "",
@@ -692,7 +713,7 @@ class BomRepo:
 
     def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
         row = self.db.execute(
-            """SELECT id, organization_id, project_id, application_id, scan_id,
+            """SELECT id, organization_id, application_id, application_name, module_id, module_name, scan_id,
                       bom_type, application_version, version_strategy,
                       repository_url, repository_branch, commit_sha, commit_author, commit_email,
                       commit_message, scanner_name, scanner_version, bom_format_version,
@@ -708,8 +729,10 @@ class BomRepo:
         snap = {
             "id": row["id"],
             "organization_id": row["organization_id"],
-            "project_id": row["project_id"],
             "application_id": row["application_id"],
+            "application_name": row["application_name"] or row["application_id"],
+            "module_id": row["module_id"],
+            "module_name": row["module_name"] or row["module_id"],
             "scan_id": row["scan_id"],
             "bom_type": row["bom_type"],
             "application_version": row["application_version"],
@@ -879,19 +902,19 @@ class BomRepo:
                 from app.catalog.store import ensure_organization
 
                 ensure_organization(self.db, organization_id)
-                project_ids = self._upsert_projects(
+                application_ids = self._upsert_applications(
                     organization_id, list(dict.fromkeys(item["project"] for item in prepared))
                 )
-                applications = list(dict.fromkeys((item["project"], item["project_application"]) for item in prepared))
-                application_ids = self._upsert_applications(organization_id, applications, project_ids)
+                module_pairs = list(dict.fromkeys((item["project"], item["project_application"]) for item in prepared))
+                module_ids = self._upsert_modules(organization_id, module_pairs, application_ids)
                 component_rows = []
                 for item in prepared:
                     component_id = str(uuid.uuid4())
-                    project_id = project_ids[item["project"]]
-                    application_id = application_ids[(project_id, item["project_application"])]
+                    application_id = application_ids[item["project"]]
+                    module_id = module_ids[(application_id, item["project_application"])]
                     component_rows.append(
                         (
-                            component_id, organization_id, project_id, application_id,
+                            component_id, organization_id, application_id, module_id,
                             item["name"], item["package_name"], item["version"], item["field_type"],
                             item["file_name"], item["license"], item["purl"], item["ecosystem_key"],
                             item["risk"], item["cves"], item["direct"], item["supplier"], item["created_by"], now,
@@ -949,7 +972,7 @@ class BomRepo:
                         """DELETE FROM sbom_components sc
                            USING sboms s
                            WHERE sc.sbom_id = s.id AND s.organization_id = ? AND sc.id = ?
-                           RETURNING sc.id, sc.name, sc.version, s.project_id AS application_id, s.application_id AS module_id""",
+                           RETURNING sc.id, sc.name, sc.version, s.application_id, s.module_id""",
                         (organization_id, component_id),
                     )
                     row = cur.fetchone()
@@ -960,7 +983,7 @@ class BomRepo:
                     self.db.rollback()
                 raise
 
-    def _upsert_projects(self, organization_id: str, names: list[str]) -> dict[str, str]:
+    def _upsert_applications(self, organization_id: str, names: list[str]) -> dict[str, str]:
         _insert_ignore(
             self.db,
             "INSERT INTO applications (id, organization_id, name)",
@@ -974,15 +997,15 @@ class BomRepo:
         ).fetchall()
         return {row["name"]: row["id"] for row in rows}
 
-    def _upsert_applications(
+    def _upsert_modules(
         self,
         organization_id: str,
-        applications: list[tuple[str, str]],
-        project_ids: dict[str, str],
+        modules: list[tuple[str, str]],
+        application_ids: dict[str, str],
     ) -> dict[tuple[str, str], str]:
         rows = [
-            (str(uuid.uuid4()), organization_id, project_ids[project], name)
-            for project, name in applications
+            (str(uuid.uuid4()), organization_id, application_ids[app_name], mod_name)
+            for app_name, mod_name in modules
         ]
         _insert_ignore(
             self.db,
@@ -995,7 +1018,7 @@ class BomRepo:
                WHERE organization_id = ? AND application_id = ANY(?)""",
             (organization_id, list({row[2] for row in rows})),
         ).fetchall()
-        wanted = {(project_ids[project], name) for project, name in applications}
+        wanted = {(application_ids[app_name], mod_name) for app_name, mod_name in modules}
         return {(row["application_id"], row["name"]): row["id"] for row in found if (row["application_id"], row["name"]) in wanted}
 
 

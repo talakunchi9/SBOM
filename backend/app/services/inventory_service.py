@@ -43,13 +43,13 @@ class InventoryService:
         scan_records = self.db.execute(
             """SELECT sc.name, sc.version, sc.ecosystem, sc.dependency_scope, sc.is_direct_dependency,
                       sc.source_manifest, s.id AS sbom_id, s.scan_id, s.generated_at,
-                      COALESCE(app.name, s.project_id) AS application_name,
-                      COALESCE(mod.name, s.application_id) AS module_name,
+                      COALESCE(app.name, NULLIF(s.application_name, ''), s.application_id) AS application_name,
+                      COALESCE(mod.name, NULLIF(s.module_name, ''), s.module_id) AS module_name,
                       s.repository_url, s.repository_branch, s.commit_sha
                FROM sbom_components sc
                JOIN sboms s ON s.id = sc.sbom_id
-               LEFT JOIN applications app ON app.id = s.project_id
-               LEFT JOIN modules mod ON mod.id = s.application_id
+               LEFT JOIN applications app ON (app.id = s.catalog_application_id OR app.id = s.application_id)
+               LEFT JOIN modules mod ON (mod.id = s.catalog_module_id OR mod.id = s.module_id)
                WHERE s.organization_id = ? AND LOWER(sc.name) = LOWER(?)
                ORDER BY s.generated_at ASC""",
             (org, pkg_name),

@@ -1,5 +1,5 @@
 /**
- * Catalog API operations for projects and modules.
+ * Catalog API operations for applications and modules.
  */
 
 import { request } from './http';
@@ -7,6 +7,7 @@ import { request } from './http';
 export interface CatalogRecord {
   id: string;
   name: string;
+  application_id?: string;
   project_id?: string;
 }
 
@@ -15,41 +16,48 @@ export interface CatalogPage {
   next_cursor: string | null;
 }
 
-export function listCatalogProjects(params?: { q?: string; limit?: number; cursor?: string; signal?: AbortSignal }): Promise<CatalogPage> {
-  const query = new URLSearchParams({ limit: String(params?.limit || 50) });
-  if (params?.q) query.set('q', params.q);
-  if (params?.cursor) query.set('cursor', params.cursor);
-  return request(`/api/v1/catalog/projects?${query.toString()}`, { signal: params?.signal });
-}
-
 export function listCatalogApplications(
-  projectId: string,
   params?: { q?: string; limit?: number; cursor?: string; signal?: AbortSignal },
 ): Promise<CatalogPage> {
   const query = new URLSearchParams({ limit: String(params?.limit || 50) });
   if (params?.q) query.set('q', params.q);
   if (params?.cursor) query.set('cursor', params.cursor);
-  return request(`/api/v1/catalog/projects/${encodeURIComponent(projectId)}/applications-services?${query.toString()}`, {
+  return request(`/api/v1/catalog/applications?${query.toString()}`, { signal: params?.signal });
+}
+
+export function listCatalogModules(
+  applicationId: string,
+  params?: { q?: string; limit?: number; cursor?: string; signal?: AbortSignal },
+): Promise<CatalogPage> {
+  const query = new URLSearchParams({ limit: String(params?.limit || 50) });
+  if (params?.q) query.set('q', params.q);
+  if (params?.cursor) query.set('cursor', params.cursor);
+  return request(`/api/v1/catalog/applications/${encodeURIComponent(applicationId)}/modules?${query.toString()}`, {
     signal: params?.signal,
   });
 }
 
-export function createCatalogProject(input: {
+export function createCatalogApplication(input: {
   name: string;
-  applications?: string[] | { name: string }[];
-}): Promise<{ id: string; name: string; applications: CatalogRecord[] }> {
-  return request('/api/v1/catalog/projects', {
+  modules?: string[] | { name: string }[];
+}): Promise<{ id: string; name: string; modules: CatalogRecord[] }> {
+  return request('/api/v1/catalog/applications', {
     method: 'POST',
     body: JSON.stringify({
       name: input.name,
-      applications: input.applications || [],
+      modules: input.modules || [],
     }),
   });
 }
 
-export function createCatalogApplication(projectId: string, name: string): Promise<CatalogRecord> {
-  return request(`/api/v1/catalog/projects/${encodeURIComponent(projectId)}/applications-services`, {
+export function createCatalogModule(applicationId: string, name: string): Promise<CatalogRecord> {
+  return request(`/api/v1/catalog/applications/${encodeURIComponent(applicationId)}/modules`, {
     method: 'POST',
     body: JSON.stringify({ name }),
   });
 }
+
+/** @deprecated Use listCatalogApplications */
+export const listCatalogProjects = listCatalogApplications;
+/** @deprecated Use listCatalogModules */
+export const listCatalogApplicationsForProject = listCatalogModules;

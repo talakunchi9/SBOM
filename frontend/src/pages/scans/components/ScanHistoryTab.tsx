@@ -56,7 +56,7 @@ export const ScanHistoryTab: React.FC<ScanHistoryTabProps> = ({
               type="text"
               value={historySearch}
               onChange={(e) => onHistorySearchChange(e.target.value)}
-              placeholder="Filter by Job ID or project..."
+              placeholder="Filter by Job ID or application..."
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:ring-1 focus:ring-blue-500"
             />
           </div>

@@ -46,7 +46,7 @@ export const Policies: React.FC = () => {
     addToast({
       type: 'success',
       title: 'Security Policies Saved',
-      message: `Enforced updated policy gates and scoring criteria for ${scopedProject === 'all' ? 'all projects' : scopedProject}.`,
+      message: `Enforced updated policy gates and scoring criteria for ${scopedProject === 'all' ? 'all applications' : scopedProject}.`,
     });
   };
 

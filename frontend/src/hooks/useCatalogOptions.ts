@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   listCatalogApplications,
-  listCatalogProjects,
+  listCatalogModules,
   type CatalogRecord,
 } from '../api/client';
 
@@ -25,15 +25,18 @@ function isAbort(error: unknown): boolean {
   );
 }
 
-export function useCatalogProjects(): CatalogOptionsState {
-  return useCatalogLookup('projects', 'all');
+export function useCatalogApplications(): CatalogOptionsState {
+  return useCatalogLookup('applications', 'all');
 }
 
-export function useCatalogApplications(projectId: string | null): CatalogOptionsState {
-  return useCatalogLookup('applications', projectId);
+export function useCatalogModules(applicationId: string | null): CatalogOptionsState {
+  return useCatalogLookup('modules', applicationId);
 }
 
-function useCatalogLookup(kind: 'projects' | 'applications', scopeKey: string | null): CatalogOptionsState {
+/** @deprecated Use useCatalogApplications */
+export const useCatalogProjects = useCatalogApplications;
+
+function useCatalogLookup(kind: 'applications' | 'modules', scopeKey: string | null): CatalogOptionsState {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [items, setItems] = useState<CatalogRecord[]>([]);
@@ -74,9 +77,9 @@ function useCatalogLookup(kind: 'projects' | 'applications', scopeKey: string | 
     void (async () => {
       try {
         const page =
-          kind === 'projects'
-            ? await listCatalogProjects({ q: debounced || undefined, limit: 50, signal: controller.signal })
-            : await listCatalogApplications(scopeKey, { q: debounced || undefined, limit: 50, signal: controller.signal });
+          kind === 'applications'
+            ? await listCatalogApplications({ q: debounced || undefined, limit: 50, signal: controller.signal })
+            : await listCatalogModules(scopeKey, { q: debounced || undefined, limit: 50, signal: controller.signal });
         if (generation.current !== current) return;
         setItems(page.items);
         setCursor(page.next_cursor);
@@ -103,9 +106,9 @@ function useCatalogLookup(kind: 'projects' | 'applications', scopeKey: string | 
     void (async () => {
       try {
         const page =
-          kind === 'projects'
-            ? await listCatalogProjects({ q: debounced || undefined, cursor: pageCursor, limit: 50, signal: controller.signal })
-            : await listCatalogApplications(scopeKey, {
+          kind === 'applications'
+            ? await listCatalogApplications({ q: debounced || undefined, cursor: pageCursor, limit: 50, signal: controller.signal })
+            : await listCatalogModules(scopeKey, {
                 q: debounced || undefined,
                 cursor: pageCursor,
                 limit: 50,

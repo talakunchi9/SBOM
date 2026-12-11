@@ -72,8 +72,8 @@ def test_provider_outage_fails_scan_and_never_auto_closes_cves():
             "stage": "COMPLETED",
             "idempotency_key": "outage-1-" + scan1_id,
             "created_at": utcnow(),
-            "catalog_project_id": bound.project_id,
             "catalog_application_id": bound.application_id,
+            "catalog_module_id": bound.module_id,
         }
     )
     BomRepo(db).save_snapshot(
@@ -82,8 +82,8 @@ def test_provider_outage_fails_scan_and_never_auto_closes_cves():
             "organization_id": "default",
             "project_id": "OutageApp",
             "application_id": "api-mod",
-            "catalog_project_id": bound.project_id,
             "catalog_application_id": bound.application_id,
+            "catalog_module_id": bound.module_id,
             "scan_id": scan1_id,
             "bom_type": "SBOM",
             "application_version": "1.0.0",
@@ -190,8 +190,8 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
             "stage": "COMPLETED",
             "idempotency_key": "rename-1-" + scan1_id,
             "created_at": utcnow(),
-            "catalog_project_id": bound.project_id,
             "catalog_application_id": bound.application_id,
+            "catalog_module_id": bound.module_id,
         }
     )
     BomRepo(db).save_snapshot(
@@ -200,8 +200,8 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
             "organization_id": "default",
             "project_id": "LegacyAppName",
             "application_id": "legacy-mod",
-            "catalog_project_id": bound.project_id,
             "catalog_application_id": bound.application_id,
+            "catalog_module_id": bound.module_id,
             "scan_id": scan1_id,
             "bom_type": "SBOM",
             "application_version": "1.0.0",
@@ -241,8 +241,8 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
     ScanRepo(db).mark_completed(scan1_id, snap1_id)
 
     # Rename application and module in catalog while keeping the same UUIDs
-    db.execute("UPDATE applications SET name = 'RenamedApp' WHERE id = ?", (bound.project_id,))
-    db.execute("UPDATE modules SET name = 'renamed-mod' WHERE id = ?", (bound.application_id,))
+    db.execute("UPDATE applications SET name = 'RenamedApp' WHERE id = ?", (bound.application_id,))
+    db.execute("UPDATE modules SET name = 'renamed-mod' WHERE id = ?", (bound.module_id,))
 
     scan2_id = str(uuid.uuid4())
     snap2_id = str(uuid.uuid4())
@@ -262,8 +262,8 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
             "stage": "COMPLETED",
             "idempotency_key": "rename-2-" + scan2_id,
             "created_at": utcnow(),
-            "catalog_project_id": bound.project_id,
             "catalog_application_id": bound.application_id,
+            "catalog_module_id": bound.module_id,
         }
     )
     snap2 = {
@@ -271,8 +271,8 @@ def test_auto_close_matches_by_stable_catalog_ids_after_rename():
         "organization_id": "default",
         "project_id": "RenamedApp",
         "application_id": "renamed-mod",
-        "catalog_project_id": bound.project_id,
         "catalog_application_id": bound.application_id,
+        "catalog_module_id": bound.module_id,
         "scan_id": scan2_id,
         "bom_type": "SBOM",
         "application_version": "2.0.0",
@@ -336,8 +336,8 @@ def test_vulnerabilities_scope_latest_deduplicates_across_three_scans():
                 "stage": "COMPLETED",
                 "idempotency_key": f"triple-{i}-{sid}",
                 "created_at": base_time + timedelta(minutes=i * 10),
-                "catalog_project_id": bound.project_id,
                 "catalog_application_id": bound.application_id,
+                "catalog_module_id": bound.module_id,
             }
         )
         BomRepo(db).save_snapshot(
@@ -346,8 +346,8 @@ def test_vulnerabilities_scope_latest_deduplicates_across_three_scans():
                 "organization_id": "default",
                 "project_id": "TripleScanApp",
                 "application_id": "worker-svc",
-                "catalog_project_id": bound.project_id,
                 "catalog_application_id": bound.application_id,
+                "catalog_module_id": bound.module_id,
                 "scan_id": sid,
                 "bom_type": "SBOM",
                 "application_version": f"1.0.{i}",

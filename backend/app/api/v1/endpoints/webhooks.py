@@ -44,13 +44,13 @@ async def webhook(request: Request):
         ensure_organization(db, org)
         db.execute(
             """INSERT INTO scans (
-               id, organization_id, project_id, application_id, application_name,
+               id, organization_id, application_id, application_name, module_id, module_name,
                application_version, version_strategy, bom_type, source_type, scan_status,
                scan_stage, idempotency_key, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT (idempotency_key) DO NOTHING""",
             (
-                str(uuid.uuid4()), org, "", "", "", "", "VERSION_UNKNOWN", "SBOM", "GITHUB",
+                str(uuid.uuid4()), org, "", "", "", "", "", "VERSION_UNKNOWN", "SBOM", "GITHUB",
                 "IGNORED", "IGNORED", delivery_key, iso(utcnow()),
             ),
         )
@@ -86,7 +86,7 @@ async def webhook(request: Request):
         if not is_decom:
             r2 = db.execute(
                 """SELECT a.lifecycle_status FROM scans s
-                   JOIN applications a ON (s.catalog_project_id = a.id OR s.project_id = a.id OR LOWER(s.project_id) = LOWER(a.name))
+                   JOIN applications a ON (s.catalog_application_id = a.id OR s.application_id = a.id OR LOWER(s.application_name) = LOWER(a.name) OR LOWER(s.application_id) = LOWER(a.name))
                    WHERE s.organization_id = ? AND (s.repository_url = ? OR s.repository_url = ?)
                    LIMIT 1""",
                 (org, url, url + ".git"),
@@ -102,9 +102,10 @@ async def webhook(request: Request):
         scan = orch.create_scan(
             {
                 "organization_id": org,
-                "project_id": full_name,
                 "application_id": full_name,
                 "application_name": full_name,
+                "module_id": full_name,
+                "module_name": full_name,
                 "application_version": "webhook-" + after[:7],
                 "version_strategy": "VERSION_UNKNOWN",
                 "bom_type": "SBOM",

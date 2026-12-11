@@ -16,6 +16,7 @@ export interface UsageMetadata {
   analyzed_at?: string;
 }
 
+export type Application = Project;
 export interface Project {
   id: string;
   name: string;
@@ -47,6 +48,7 @@ export interface Vulnerability {
   version: string;
   project: string;
   application?: string;
+  module?: string;
   scanId?: string;
   cvss: number; // 0.0 - 10.0
   epss: number; // 0.0 - 1.0 (exploit prediction scoring system)
@@ -96,7 +98,10 @@ export interface SBOMComponent {
   project: string;
   projectId?: string;
   projectApplication?: string;
+  application?: string;
   applicationId?: string;
+  module?: string;
+  moduleId?: string;
   scanId?: string;
   packageName?: string;
   fieldType?: ComponentFieldType;
@@ -242,6 +247,8 @@ export interface ScanJob {
   id: string;
   targetProject: string;
   appService: string;
+  applicationName?: string;
+  moduleName?: string;
   releaseTag?: string;
   scanType: 'Local Source' | 'Remote Git' | 'Batch Multi-Project' | 'Bulk Scan';
   source: string;

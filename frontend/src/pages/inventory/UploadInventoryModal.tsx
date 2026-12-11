@@ -18,7 +18,7 @@ import {
 } from '../scans/localFolder';
 import type { Ecosystem, LicenseType, Severity, SBOMComponent } from '../../types';
 import { parseUploadedSbom } from './parseUploadedSbom';
-import { ProjectApplicationSelect } from '../../components/common/ProjectApplicationSelect';
+import { ApplicationModuleSelect } from '../../components/common/ApplicationModuleSelect';
 import type { CatalogRecord } from '../../api/client';
 
 export interface UploadInventoryModalProps {
@@ -761,7 +761,7 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
         <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {/* Application & Module Dropdowns (Mandatory Fields) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50/70 dark:bg-gray-800/40 p-3.5 rounded-xl border border-gray-200/80 dark:border-gray-700/80 text-xs">
-            <ProjectApplicationSelect
+            <ApplicationModuleSelect
               variant="form"
               required
               allowCreate={true}

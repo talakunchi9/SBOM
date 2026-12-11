@@ -49,10 +49,11 @@ class ScanService:
         if file_hash:
             file_query = """
                 SELECT s.id, s.created_at, s.completed_at, a.name AS app_name, m.name AS module_name, s.application_version, s.scan_status,
-                       COALESCE(s.project_id, '') AS legacy_project_id, COALESCE(s.application_name, '') AS legacy_app_name
+                       COALESCE(NULLIF(s.application_name, ''), s.application_id, '') AS legacy_app_name,
+                       COALESCE(NULLIF(s.module_name, ''), s.module_id, '') AS legacy_mod_name
                 FROM scans s
-                LEFT JOIN applications a ON s.catalog_project_id = a.id
-                LEFT JOIN modules m ON s.catalog_application_id = m.id
+                LEFT JOIN applications a ON s.catalog_application_id = a.id
+                LEFT JOIN modules m ON s.catalog_module_id = m.id
                 WHERE s.organization_id = ?
                   AND s.scan_status IN ('COMPLETED', 'completed', 'QUEUED', 'RUNNING', 'SCANNING')
                   AND (s.job_payload::text LIKE ? OR s.idempotency_key LIKE ?)
@@ -61,8 +62,8 @@ class ScanService:
             row = self.db.execute(file_query, [org, f"%{file_hash}%", f"%{file_hash}%"]).fetchone()
             if row:
                 completed = _safe_get(row, "completed_at", 2) or _safe_get(row, "created_at", 1)
-                scan_app = _safe_get(row, "app_name", 3) or _safe_get(row, "legacy_project_id", 7) or app_name
-                scan_mod = _safe_get(row, "module_name", 4) or _safe_get(row, "legacy_app_name", 8) or mod_name
+                scan_app = _safe_get(row, "app_name", 3) or _safe_get(row, "legacy_app_name", 7) or app_name
+                scan_mod = _safe_get(row, "module_name", 4) or _safe_get(row, "legacy_mod_name", 8) or mod_name
                 scan_ver = _safe_get(row, "application_version", 5) or ver
                 return {
                     "is_duplicate": True,
@@ -81,17 +82,18 @@ class ScanService:
             norm_ver = ver.lstrip("vV")
             meta_query = """
                 SELECT s.id, s.created_at, s.completed_at, a.name AS app_name, m.name AS module_name, s.application_version, s.scan_status,
-                       COALESCE(s.project_id, '') AS legacy_project_id, COALESCE(s.application_name, '') AS legacy_app_name
+                       COALESCE(NULLIF(s.application_name, ''), s.application_id, '') AS legacy_app_name,
+                       COALESCE(NULLIF(s.module_name, ''), s.module_id, '') AS legacy_mod_name
                 FROM scans s
-                LEFT JOIN applications a ON s.catalog_project_id = a.id
-                LEFT JOIN modules m ON s.catalog_application_id = m.id
+                LEFT JOIN applications a ON s.catalog_application_id = a.id
+                LEFT JOIN modules m ON s.catalog_module_id = m.id
                 WHERE s.organization_id = ?
-                  AND (lower(a.name) = lower(?) OR lower(s.project_id) = lower(?))
-                  AND (lower(m.name) = lower(?) OR lower(s.application_name) = lower(?) OR lower(s.application_id) = lower(?) OR ? = '')
+                  AND (lower(a.name) = lower(?) OR lower(s.application_name) = lower(?) OR lower(s.application_id) = lower(?))
+                  AND (lower(m.name) = lower(?) OR lower(s.module_name) = lower(?) OR lower(s.module_id) = lower(?) OR ? = '')
                   AND (s.application_version = ? OR ltrim(lower(s.application_version), 'v') = lower(?))
                   AND s.scan_status IN ('COMPLETED', 'completed', 'QUEUED', 'RUNNING', 'SCANNING')
             """
-            params = [org, app_name, app_name, mod_name, mod_name, mod_name, mod_name, ver, norm_ver]
+            params = [org, app_name, app_name, app_name, mod_name, mod_name, mod_name, mod_name, ver, norm_ver]
             if repository_url:
                 meta_query += " AND s.repository_url = ? AND (s.branch = ? OR ? = '')"
                 params.extend([repository_url.strip(), branch.strip(), branch.strip()])
@@ -100,8 +102,8 @@ class ScanService:
             row = self.db.execute(meta_query, params).fetchone()
             if row:
                 completed = _safe_get(row, "completed_at", 2) or _safe_get(row, "created_at", 1)
-                scan_app = _safe_get(row, "app_name", 3) or _safe_get(row, "legacy_project_id", 7) or app_name
-                scan_mod = _safe_get(row, "module_name", 4) or _safe_get(row, "legacy_app_name", 8) or mod_name
+                scan_app = _safe_get(row, "app_name", 3) or _safe_get(row, "legacy_app_name", 7) or app_name
+                scan_mod = _safe_get(row, "module_name", 4) or _safe_get(row, "legacy_mod_name", 8) or mod_name
                 scan_ver = _safe_get(row, "application_version", 5) or ver
                 return {
                     "is_duplicate": True,
@@ -120,35 +122,45 @@ class ScanService:
     def bind_scan_target(
         self,
         org: str,
-        project_id: str = "",
         application_id: str = "",
-        project_name: str = "",
+        module_id: str = "",
         application_name: str = "",
+        module_name: str = "",
+        project_id: str = "",
+        project_name: str = "",
         business_owner: str = "",
         technical_owner: str = "",
         development_type: str = "In-house",
         vendor_name: str = "",
         module_type: str = "Microservice",
     ) -> Any:
-        project_id = str(project_id or "").strip()
-        application_id = str(application_id or "").strip()
-        project_name = str(project_name or "").strip()
-        application_name = str(application_name or "").strip()
-        if project_id or application_id:
+        # Support canonical (application_id/module_id) and legacy (project_id/application_id) callers
+        if project_id or project_name:
+            app_id = str(project_id or "").strip()
+            mod_id = str(module_id or application_id or "").strip()
+            app_name = str(project_name or "").strip()
+            mod_name = str(module_name or application_name or "").strip()
+        else:
+            app_id = str(application_id or "").strip()
+            mod_id = str(module_id or "").strip()
+            app_name = str(application_name or "").strip()
+            mod_name = str(module_name or "").strip()
+
+        if app_id or mod_id:
             return self.catalog.bind(
                 org,
-                project_id=project_id,
-                application_id=application_id,
-                project_name=project_name,
-                application_name=application_name,
-                persist_missing=bool(project_id and not application_id and application_name),
+                application_id=app_id,
+                module_id=mod_id,
+                application_name=app_name,
+                module_name=mod_name,
+                persist_missing=bool(app_id and not mod_id and mod_name),
                 module_type=module_type,
             )
-        if project_name and application_name:
+        if app_name and mod_name:
             return self.catalog.ensure_named(
                 org,
-                project_name,
-                application_name,
+                app_name,
+                mod_name,
                 business_owner=business_owner,
                 technical_owner=technical_owner,
                 development_type=development_type,
@@ -160,24 +172,39 @@ class ScanService:
     def bind_inventory_item(self, org: str, item: Any) -> dict[str, Any]:
         if not isinstance(item, dict):
             raise ValueError("each component must be an object")
-        project_id = str(item.get("project_id") or item.get("projectId") or "").strip()
-        application_id = str(item.get("application_id") or item.get("applicationId") or "").strip()
-        proj_name = str(item.get("project") or item.get("project_name") or item.get("projectName") or "").strip()
-        app_name = str(item.get("project_application") or item.get("projectApplication") or item.get("application") or item.get("application_name") or "").strip()
-        if not project_id and not application_id and not proj_name and not app_name:
+        has_module_fields = bool(
+            item.get("module_id") or item.get("moduleId") or item.get("module_name") or item.get("moduleName")
+        )
+        has_legacy_project = bool(
+            item.get("project_id") or item.get("projectId") or item.get("project") or item.get("project_name") or item.get("projectName")
+        )
+        if has_legacy_project and not has_module_fields:
+            app_id = str(item.get("project_id") or item.get("projectId") or "").strip()
+            mod_id = str(item.get("application_id") or item.get("applicationId") or "").strip()
+            app_name = str(item.get("project") or item.get("project_name") or item.get("projectName") or "").strip()
+            mod_name = str(item.get("project_application") or item.get("projectApplication") or item.get("application") or item.get("application_name") or "").strip()
+        else:
+            app_id = str(item.get("application_id") or item.get("applicationId") or "").strip()
+            mod_id = str(item.get("module_id") or item.get("moduleId") or "").strip()
+            app_name = str(item.get("application_name") or item.get("applicationName") or item.get("application") or "").strip()
+            mod_name = str(item.get("module_name") or item.get("moduleName") or "").strip()
+        if not app_id and not mod_id and not app_name and not mod_name:
             return item
         bound = self.catalog.bind(
             org,
-            project_id=project_id,
-            application_id=application_id,
-            project_name=proj_name or "Default-Application",
-            application_name=app_name or "Default-Module",
+            application_id=app_id,
+            module_id=mod_id,
+            application_name=app_name or "Default-Application",
+            module_name=mod_name or "Default-Module",
             persist_missing=True,
         )
         patched = dict(item)
-        patched["project"] = bound.project_name
-        patched["project_name"] = bound.project_name
-        patched["project_application"] = bound.application_name
-        patched["project_id"] = bound.project_id
+        patched["application_name"] = bound.application_name
+        patched["module_name"] = bound.module_name
         patched["application_id"] = bound.application_id
+        patched["module_id"] = bound.module_id
+        patched["project"] = bound.application_name
+        patched["project_name"] = bound.application_name
+        patched["project_application"] = bound.module_name
+        patched["project_id"] = bound.application_id
         return patched

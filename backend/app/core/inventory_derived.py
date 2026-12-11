@@ -128,7 +128,7 @@ def get_application_last_scan_date(db, application_id: str) -> str | None:
         """
         SELECT MAX(s.completed_at) as last_scan
         FROM scans s
-        WHERE s.catalog_project_id = ?
+        WHERE s.catalog_application_id = ?
           AND s.status = 'completed'
         """,
         (application_id,),
@@ -181,15 +181,15 @@ def calculate_package_usages(
         MAX(s.created_at) as last_detected_at,
         (SELECT s2.id 
          FROM scans s2 
-         WHERE s2.catalog_project_id = a.id 
-           AND (s2.catalog_application_id = m.id OR (m.id IS NULL AND s2.catalog_application_id IS NULL))
+         WHERE s2.catalog_application_id = a.id 
+           AND (s2.catalog_module_id = m.id OR (m.id IS NULL AND s2.catalog_module_id IS NULL))
          ORDER BY s2.created_at DESC LIMIT 1) as latest_scan_id,
         MAX(sb.scan_id) as component_latest_scan_id
     FROM sbom_components c
     JOIN sboms sb ON c.sbom_id = sb.id
     JOIN scans s ON sb.scan_id = s.id
-    JOIN applications a ON s.catalog_project_id = a.id
-    LEFT JOIN modules m ON s.catalog_application_id = m.id
+    JOIN applications a ON s.catalog_application_id = a.id
+    LEFT JOIN modules m ON s.catalog_module_id = m.id
     WHERE a.organization_id = ?
       AND (LOWER(c.name) = LOWER(?) OR c.package_url ILIKE ?)
     GROUP BY 

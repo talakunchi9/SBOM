@@ -88,7 +88,7 @@ export const SBOMArtifacts: React.FC = () => {
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
   const [selectedFormat, setSelectedFormat] = useState('All Formats');
-  const [selectedProject, setSelectedProject] = useState('All Projects');
+  const [selectedApplication, setSelectedApplication] = useState('All Applications');
   const [selectedStatus, setSelectedStatus] = useState('All Status');
   const [selectedDateRange, setSelectedDateRange] = useState('All Time');
 
@@ -248,10 +248,10 @@ export const SBOMArtifacts: React.FC = () => {
       art.project.toLowerCase().includes(q);
 
     const matchesFormat = selectedFormat === 'All Formats' || art.format === selectedFormat;
-    const matchesProject = selectedProject === 'All Projects' || art.project === selectedProject;
+    const matchesApplication = selectedApplication === 'All Applications' || art.project === selectedApplication;
     const matchesStatus = selectedStatus === 'All Status' || art.signed === selectedStatus;
 
-    return matchesSearch && matchesFormat && matchesProject && matchesStatus;
+    return matchesSearch && matchesFormat && matchesApplication && matchesStatus;
   });
 
   // Pagination state (Systematic 15, 20, 25, 50, 100 per page)
@@ -325,7 +325,7 @@ export const SBOMArtifacts: React.FC = () => {
           </NavLink>
 
           <NavLink
-            to={`/software-inventory/projects${tabSearch}`}
+            to={`/software-inventory/applications${tabSearch}`}
             className={({ isActive }) =>
               `flex items-center gap-2 py-2.5 px-3.5 text-xs font-semibold rounded-t-lg transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-2 ${isActive
                 ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-600 font-bold shadow-2xs'
@@ -452,7 +452,7 @@ export const SBOMArtifacts: React.FC = () => {
                 else params.delete('q');
                 setSearchParams(params, { replace: true });
               }}
-              placeholder="Search file or project"
+              placeholder="Search file or application"
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>
@@ -470,11 +470,11 @@ export const SBOMArtifacts: React.FC = () => {
             </select>
 
             <select
-              value={selectedProject}
-              onChange={(e) => setSelectedProject(e.target.value)}
+              value={selectedApplication}
+              onChange={(e) => setSelectedApplication(e.target.value)}
               className="text-xs px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 cursor-pointer focus:outline-none"
             >
-              <option value="All Projects">All Projects</option>
+              <option value="All Applications">All Applications</option>
               {Array.from(new Set(artifacts.map((a) => a.project))).filter(Boolean).map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}

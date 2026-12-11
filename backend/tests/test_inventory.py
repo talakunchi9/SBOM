@@ -105,7 +105,7 @@ def test_inventory_component_is_saved_and_listed():
     assert second_page.json()["data"]["next_cursor"] is None
     with psycopg.connect(TEST_DB, autocommit=True) as conn:
         projects = conn.execute(
-            "SELECT COUNT(*) FROM projects WHERE name = %s",
+            "SELECT COUNT(*) FROM applications WHERE name = %s",
             ("checkout-api",),
         ).fetchone()[0]
         services = conn.execute(

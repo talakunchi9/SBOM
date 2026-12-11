@@ -64,6 +64,10 @@ def _seed_scan(db, project: str, module: str, version: str, cves: list[str]) -> 
         "stage": "COMPLETED",
         "idempotency_key": f"qa-{scan_id}",
         "created_at": utcnow(),
+        "application_id": project,
+        "application_name": project,
+        "module_id": module,
+        "module_name": module,
     }
     ScanRepo(db).create_scan(scan_rec)
     matches = [
@@ -82,8 +86,10 @@ def _seed_scan(db, project: str, module: str, version: str, cves: list[str]) -> 
     snap_data = {
         "id": snap_id,
         "organization_id": "default",
-        "project_id": project,
-        "application_id": module,
+        "application_id": project,
+        "application_name": project,
+        "module_id": module,
+        "module_name": module,
         "scan_id": scan_id,
         "bom_type": "SBOM",
         "application_version": version,

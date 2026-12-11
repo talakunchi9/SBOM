@@ -1,12 +1,14 @@
 /**
- * Projects and microservices dashboard API.
+ * Applications and modules dashboard API.
  */
 
 import { request } from './http';
 
-export interface ApiProjectSummary {
-  project_count: number;
-  active_projects: number;
+export interface ApiApplicationSummary {
+  application_count: number;
+  active_applications: number;
+  project_count?: number;
+  active_projects?: number;
   avg_compliance_pct: number;
   compliant_count: number;
   total_count: number;
@@ -14,7 +16,7 @@ export interface ApiProjectSummary {
   sbom_files: number;
 }
 
-export interface ApiProjectRow {
+export interface ApiApplicationRow {
   id: string;
   name: string;
   ownership?: string;
@@ -42,23 +44,28 @@ export interface ApiProjectRow {
   lifecycle_status?: string;
 }
 
-export interface ApiProjectsDashboard {
-  summary: ApiProjectSummary;
-  projects: ApiProjectRow[];
+export interface ApiApplicationsDashboard {
+  summary: ApiApplicationSummary;
+  applications?: ApiApplicationRow[];
+  projects: ApiApplicationRow[];
 }
 
-export function listProjects(params?: { q?: string; status?: string; include_decommissioned?: boolean }): Promise<ApiProjectsDashboard> {
+export function listApplications(params?: {
+  q?: string;
+  status?: string;
+  include_decommissioned?: boolean;
+}): Promise<ApiApplicationsDashboard> {
   const query = new URLSearchParams();
   if (params?.q) query.set('q', params.q);
   if (params?.status && params.status !== 'All Statuses') query.set('status', params.status);
   if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
   const suffix = query.toString() ? `?${query}` : '';
-  return request(`/api/v1/projects${suffix}`);
+  return request(`/api/v1/applications${suffix}`);
 }
 
 export async function updateApplicationLifecycleStatus(
   applicationNameOrId: string,
-  status: 'Active' | 'Decommissioned' | 'Inactive'
+  status: 'Active' | 'Decommissioned' | 'Inactive',
 ): Promise<{ target: string; lifecycle_status: string }> {
   return request<{ target: string; lifecycle_status: string }>(
     `/api/v1/applications/${encodeURIComponent(applicationNameOrId)}/lifecycle-status`,
@@ -66,6 +73,6 @@ export async function updateApplicationLifecycleStatus(
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lifecycle_status: status }),
-    }
+    },
   );
 }

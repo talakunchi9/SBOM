@@ -211,11 +211,13 @@ export interface ApiVulnerabilityHistoryItem {
 
 export function getVulnerabilityHistory(
   cveId: string,
-  params?: { project?: string; application?: string },
+  params?: { application?: string; module?: string; project?: string },
 ): Promise<{ cve: string; items: ApiVulnerabilityHistoryItem[]; total: number }> {
   const qs = new URLSearchParams();
-  if (params?.project) qs.set('project', params.project);
-  if (params?.application) qs.set('application', params.application);
+  const appVal = params?.module ? params.application : (params?.project || params?.application);
+  const modVal = params?.module || (params?.project ? params?.application : undefined);
+  if (appVal) qs.set('application', appVal);
+  if (modVal) qs.set('module', modVal);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request(`/api/v1/vulnerabilities/${encodeURIComponent(cveId)}/history${suffix}`);
 }
@@ -225,13 +227,14 @@ export function updateVulnerabilityStatus(
   params: {
     status: string;
     vexStatus?: string;
-    project?: string;
     application?: string;
+    module?: string;
+    project?: string;
     ticketId?: string;
     owner?: string;
     justification?: string;
   },
-): Promise<{ cve: string; status: string; vex_status?: string; project?: string }> {
+): Promise<{ cve: string; status: string; vex_status?: string; application?: string; project?: string }> {
   return request(`/api/v1/vulnerabilities/${encodeURIComponent(cveId)}/status`, {
     method: 'PATCH',
     body: JSON.stringify(params),

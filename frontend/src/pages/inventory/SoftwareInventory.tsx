@@ -240,7 +240,7 @@ export const SoftwareInventory: React.FC = () => {
     }
   };
 
-  const [projectFilter, setProjectFilter] = useState<string>(searchParams.get('project') || 'All Projects');
+  const [applicationFilter, setApplicationFilter] = useState<string>(searchParams.get('project') || 'All Projects');
   const [scanFilter, setScanFilter] = useState<string>(searchParams.get('scan') || 'all');
   const [appFilter, setAppFilter] = useState<string>(searchParams.get('app') || 'all');
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
@@ -256,7 +256,7 @@ export const SoftwareInventory: React.FC = () => {
     const urlProj = searchParams.get('project') || 'All Projects';
     const urlScan = searchParams.get('scan') || 'all';
     const urlApp = searchParams.get('app') || 'all';
-    if (urlProj !== projectFilter) setProjectFilter(urlProj);
+    if (urlProj !== applicationFilter) setApplicationFilter(urlProj);
     if (urlScan !== scanFilter) setScanFilter(urlScan);
     if (urlApp !== appFilter) setAppFilter(urlApp);
   }, [searchParams]);
@@ -395,9 +395,9 @@ export const SoftwareInventory: React.FC = () => {
       if (p.name) projectSet.add(p.name);
     });
     mockComponents.forEach((c) => { if (c.projectName) projectSet.add(c.projectName); });
-    if (projectFilter && projectFilter !== 'All Projects' && !projectFilter.startsWith('scan:') && !projectFilter.startsWith('app:')) {
-      if (showDecommissioned || !decommAppNames.has(projectFilter.toLowerCase().trim())) {
-        projectSet.add(projectFilter);
+    if (applicationFilter && applicationFilter !== 'All Projects' && !applicationFilter.startsWith('scan:') && !applicationFilter.startsWith('app:')) {
+      if (showDecommissioned || !decommAppNames.has(applicationFilter.toLowerCase().trim())) {
+        projectSet.add(applicationFilter);
       }
     }
 
@@ -471,7 +471,7 @@ export const SoftwareInventory: React.FC = () => {
       projects: projectList,
       scans: singleScans,
     };
-  }, [projects, mockComponents, scansHistory, projectFilter, showDecommissioned, decommAppNames]);
+  }, [projects, mockComponents, scansHistory, applicationFilter, showDecommissioned, decommAppNames]);
 
   const currentScopeValue = useMemo(() => {
     if (scanFilter && scanFilter !== 'all') {
@@ -481,15 +481,15 @@ export const SoftwareInventory: React.FC = () => {
     if (appFilter && appFilter !== 'all') {
       const match = scopeOptions.scans.find(
         (s) => s.app.toLowerCase() === appFilter.toLowerCase() &&
-          (projectFilter === 'All Projects' || s.project.toLowerCase() === projectFilter.toLowerCase())
+          (applicationFilter === 'All Projects' || s.project.toLowerCase() === applicationFilter.toLowerCase())
       );
       if (match) return match.id;
     }
-    if (projectFilter && projectFilter !== 'All Projects') {
-      return `project:${projectFilter}`;
+    if (applicationFilter && applicationFilter !== 'All Projects') {
+      return `project:${applicationFilter}`;
     }
     return 'All Projects';
-  }, [scanFilter, appFilter, projectFilter, scopeOptions]);
+  }, [scanFilter, appFilter, applicationFilter, scopeOptions]);
 
   const activeScanName = useMemo(() => {
     if (appFilter && appFilter !== 'all') return appFilter;
@@ -500,8 +500,8 @@ export const SoftwareInventory: React.FC = () => {
       if (job?.appService) return job.appService;
       return scanFilter.slice(0, 8);
     }
-    return projectFilter && projectFilter !== 'All Projects' ? projectFilter : '';
-  }, [appFilter, scanFilter, scopeOptions, scansHistory, projectFilter]);
+    return applicationFilter && applicationFilter !== 'All Projects' ? applicationFilter : '';
+  }, [appFilter, scanFilter, scopeOptions, scansHistory, applicationFilter]);
 
   const handleScopeChange = (nextScope: ScopeValue | string) => {
     const params = new URLSearchParams(searchParams);
@@ -510,7 +510,7 @@ export const SoftwareInventory: React.FC = () => {
         params.delete('project');
         params.delete('scan');
         params.delete('app');
-        setProjectFilter('All Projects');
+        setApplicationFilter('All Projects');
         setScanFilter('all');
         setAppFilter('all');
       }
@@ -524,12 +524,12 @@ export const SoftwareInventory: React.FC = () => {
       params.delete('project');
       params.delete('scan');
       params.delete('app');
-      setProjectFilter('All Projects');
+      setApplicationFilter('All Projects');
       setScanFilter('all');
       setAppFilter('all');
     } else {
       params.set('project', project);
-      setProjectFilter(project);
+      setApplicationFilter(project);
 
       if (app === 'all') {
         params.delete('app');
@@ -565,7 +565,7 @@ export const SoftwareInventory: React.FC = () => {
       comp.fieldType.toLowerCase().includes(q) ||
       comp.license.toLowerCase().includes(q);
 
-    const targetProj = projectFilter.toLowerCase().trim();
+    const targetProj = applicationFilter.toLowerCase().trim();
     const compProj = (comp.projectName || '').toLowerCase().trim();
     const compApp = (comp.projectApplication || '').toLowerCase().trim();
 
@@ -574,12 +574,12 @@ export const SoftwareInventory: React.FC = () => {
       matchProject = comp.scanId === scanFilter;
       if (!matchProject && compApp && appFilter && appFilter !== 'all') {
         matchProject = compApp === appFilter.toLowerCase().trim() &&
-          (projectFilter === 'All Projects' || compProj === targetProj);
+          (applicationFilter === 'All Projects' || compProj === targetProj);
       }
     } else if (appFilter && appFilter !== 'all') {
       const targetApp = appFilter.toLowerCase().trim();
-      matchProject = (compApp === targetApp) && (projectFilter === 'All Projects' || compProj === targetProj);
-    } else if (projectFilter !== 'All Projects') {
+      matchProject = (compApp === targetApp) && (applicationFilter === 'All Projects' || compProj === targetProj);
+    } else if (applicationFilter !== 'All Projects') {
       matchProject = compProj === targetProj || compApp === targetProj;
     }
 
@@ -598,7 +598,7 @@ export const SoftwareInventory: React.FC = () => {
       (comp.usageStatus || 'UNKNOWN') === usageStatusFilter;
 
     return matchProject && matchSearch && matchType && matchLicense && matchRisk && matchSource && matchUsage;
-  }), [mockComponents, searchQuery, projectFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter, usageStatusFilter]);
+  }), [mockComponents, searchQuery, applicationFilter, scanFilter, appFilter, typeFilter, licenseFilter, riskFilter, sourceFilter, usageStatusFilter]);
 
   const writeFiltersToUrl = (next: {
     q?: string;
@@ -614,7 +614,7 @@ export const SoftwareInventory: React.FC = () => {
     const license = next.license !== undefined ? next.license : licenseFilter;
     const risk = next.risk !== undefined ? next.risk : riskFilter;
     const source = next.source !== undefined ? next.source : sourceFilter;
-    const proj = next.project !== undefined ? next.project : projectFilter;
+    const proj = next.project !== undefined ? next.project : applicationFilter;
     const assign = (key: string, value: string, empty: string) => {
       if (!value || value === empty) params.delete(key);
       else params.set(key, value);
@@ -635,7 +635,7 @@ export const SoftwareInventory: React.FC = () => {
     setRiskFilter('All Risk Levels');
     setSourceFilter('All Sources');
     setUsageStatusFilter('All Usage');
-    setProjectFilter('All Projects');
+    setApplicationFilter('All Projects');
     setScanFilter('all');
     setAppFilter('all');
     setSearchParams({}, { replace: true });
@@ -660,7 +660,7 @@ export const SoftwareInventory: React.FC = () => {
   // Reset to page 1 whenever filters or search change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, typeFilter, licenseFilter, riskFilter, sourceFilter, projectFilter]);
+  }, [searchQuery, typeFilter, licenseFilter, riskFilter, sourceFilter, applicationFilter]);
 
   // Pagination calculations
   const totalItems = filteredComponents.length;
@@ -927,7 +927,7 @@ export const SoftwareInventory: React.FC = () => {
           </NavLink>
 
           <NavLink
-            to={`/software-inventory/projects${tabSearch}`}
+            to={`/software-inventory/applications${tabSearch}`}
             className={({ isActive }) =>
               `flex items-center gap-2 py-2.5 px-3.5 text-xs font-semibold rounded-t-lg transition-all cursor-pointer whitespace-nowrap shrink-0 border-b-2 ${isActive
                 ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-600 font-bold shadow-2xs'
@@ -1005,7 +1005,7 @@ export const SoftwareInventory: React.FC = () => {
 
         {/* Card 2: MICROSERVICES */}
         <div
-          onClick={() => navigate('/software-inventory/projects')}
+          onClick={() => navigate('/software-inventory/applications')}
           className="bg-gradient-to-b from-indigo-50/40 via-white to-white dark:from-indigo-950/20 dark:via-[#111827] dark:to-[#111827] border border-indigo-100/90 dark:border-gray-800 hover:border-indigo-400 dark:hover:border-indigo-500 rounded-xl p-3.5 sm:p-4 shadow-2xs hover:shadow-md hover:shadow-indigo-500/5 hover:-translate-y-0.5 transition-all duration-200 min-h-[116px] flex flex-col justify-between cursor-pointer group"
         >
           <div className="flex items-start justify-between gap-1.5">
@@ -1041,8 +1041,8 @@ export const SoftwareInventory: React.FC = () => {
               </h2>
               <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1 flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span>
-                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}>
-                  {appFilter !== 'all' ? `Service: ${appFilter}` : (projectFilter !== 'All Projects' ? `Project: ${projectFilter}` : `${uniqueMicroservices.size} active services`)}
+                <span className="truncate max-w-[150px]" title={appFilter !== 'all' ? `Module: ${appFilter}` : (applicationFilter !== 'All Projects' ? `Application: ${applicationFilter}` : `${uniqueMicroservices.size} active modules`)}>
+                  {appFilter !== 'all' ? `Module: ${appFilter}` : (applicationFilter !== 'All Projects' ? `Application: ${applicationFilter}` : `${uniqueMicroservices.size} active modules`)}
                 </span>
               </p>
             </div>
@@ -1054,7 +1054,7 @@ export const SoftwareInventory: React.FC = () => {
         <div
           onClick={() => {
             const params = new URLSearchParams();
-            if (projectFilter !== 'All Projects') params.set('project', projectFilter);
+            if (applicationFilter !== 'All Projects') params.set('project', applicationFilter);
             if (scanFilter !== 'all') params.set('scan', scanFilter);
             if (appFilter !== 'all') params.set('app', appFilter);
             const qs = params.toString();
@@ -1217,7 +1217,7 @@ export const SoftwareInventory: React.FC = () => {
             {/* Project & Scan Scope Filter Selector */}
             <ScopeSelector
               value={{
-                project: projectFilter === 'All Projects' ? 'all' : projectFilter,
+                project: applicationFilter === 'All Projects' ? 'all' : applicationFilter,
                 app: appFilter,
                 scan: scanFilter,
               }}
@@ -1230,7 +1230,7 @@ export const SoftwareInventory: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowFilters((prev) => !prev)}
-              className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0 ${showFilters || (projectFilter !== 'All Projects' || typeFilter !== 'All Types' || licenseFilter !== 'All Licenses' || riskFilter !== 'All Risk Levels' || sourceFilter !== 'All Sources')
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0 ${showFilters || (applicationFilter !== 'All Projects' || typeFilter !== 'All Types' || licenseFilter !== 'All Licenses' || riskFilter !== 'All Risk Levels' || sourceFilter !== 'All Sources')
                 ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-blue-600 dark:text-blue-400'
                 : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600'
                 }`}
@@ -1238,7 +1238,7 @@ export const SoftwareInventory: React.FC = () => {
             >
               <Filter className="w-3.5 h-3.5" />
               <span>Filters</span>
-              {(projectFilter !== 'All Projects' || typeFilter !== 'All Types' || licenseFilter !== 'All Licenses' || riskFilter !== 'All Risk Levels' || sourceFilter !== 'All Sources') && (
+              {(applicationFilter !== 'All Projects' || typeFilter !== 'All Types' || licenseFilter !== 'All Licenses' || riskFilter !== 'All Risk Levels' || sourceFilter !== 'All Sources') && (
                 <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
               )}
             </button>
@@ -1292,7 +1292,7 @@ export const SoftwareInventory: React.FC = () => {
         </div>
 
         {/* Scope Filter Active Banner */}
-        {(projectFilter !== 'All Projects' || appFilter !== 'all' || scanFilter !== 'all') && (
+        {(applicationFilter !== 'All Projects' || appFilter !== 'all' || scanFilter !== 'all') && (
           <div className="flex items-center gap-2 px-3.5 py-2 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 rounded-xl text-xs text-blue-900 dark:text-blue-200 animate-fadeIn">
             <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
             <span>
@@ -1302,7 +1302,7 @@ export const SoftwareInventory: React.FC = () => {
                 </>
               ) : (
                 <>
-                  Filtered by project: <strong className="font-bold">{projectFilter}</strong>
+                  Filtered by project: <strong className="font-bold">{applicationFilter}</strong>
                 </>
               )}
             </span>

@@ -77,9 +77,10 @@ def test_decommission_lifecycle_full_flow():
         {
             "id": scan_a1,
             "organization_id": "default",
-            "project_id": "AppAlpha",
-            "application_id": "auth-service",
-            "application_name": "auth-service",
+            "application_id": "AppAlpha",
+            "application_name": "AppAlpha",
+            "module_id": "auth-service",
+            "module_name": "auth-service",
             "application_version": "1.0.0",
             "version_strategy": "VERSION_MANUAL",
             "bom_type": "SBOM",
@@ -88,18 +89,20 @@ def test_decommission_lifecycle_full_flow():
             "stage": "COMPLETED",
             "idempotency_key": "scan-" + scan_a1,
             "created_at": utcnow(),
-            "catalog_project_id": alpha.project_id,
             "catalog_application_id": alpha.application_id,
+            "catalog_module_id": alpha.module_id,
         }
     )
     boms_repo.save_snapshot(
         {
             "id": snap_a1,
             "organization_id": "default",
-            "project_id": "AppAlpha",
-            "application_id": "auth-service",
-            "catalog_project_id": alpha.project_id,
+            "application_id": "AppAlpha",
+            "application_name": "AppAlpha",
+            "module_id": "auth-service",
+            "module_name": "auth-service",
             "catalog_application_id": alpha.application_id,
+            "catalog_module_id": alpha.module_id,
             "scan_id": scan_a1,
             "bom_type": "SBOM",
             "application_version": "1.0.0",
@@ -155,9 +158,10 @@ def test_decommission_lifecycle_full_flow():
         {
             "id": scan_b1,
             "organization_id": "default",
-            "project_id": "AppBeta",
-            "application_id": "frontend",
-            "application_name": "frontend",
+            "application_id": "AppBeta",
+            "application_name": "AppBeta",
+            "module_id": "frontend",
+            "module_name": "frontend",
             "application_version": "2.0.0",
             "version_strategy": "VERSION_MANUAL",
             "bom_type": "SBOM",
@@ -166,18 +170,20 @@ def test_decommission_lifecycle_full_flow():
             "stage": "COMPLETED",
             "idempotency_key": "scan-" + scan_b1,
             "created_at": utcnow(),
-            "catalog_project_id": beta.project_id,
             "catalog_application_id": beta.application_id,
+            "catalog_module_id": beta.module_id,
         }
     )
     boms_repo.save_snapshot(
         {
             "id": snap_b1,
             "organization_id": "default",
-            "project_id": "AppBeta",
-            "application_id": "frontend",
-            "catalog_project_id": beta.project_id,
+            "application_id": "AppBeta",
+            "application_name": "AppBeta",
+            "module_id": "frontend",
+            "module_name": "frontend",
             "catalog_application_id": beta.application_id,
+            "catalog_module_id": beta.module_id,
             "scan_id": scan_b1,
             "bom_type": "SBOM",
             "application_version": "2.0.0",
@@ -206,8 +212,8 @@ def test_decommission_lifecycle_full_flow():
             {
                 "id": str(uuid.uuid4()),
                 "organization_id": "default",
-                "application_id": alpha.project_id,
-                "module_id": alpha.application_id,
+                "application_id": alpha.application_id,
+                "module_id": alpha.module_id,
                 "project_name": "AppAlpha",
                 "project_application": "auth-service",
                 "name": "lodash",
@@ -217,8 +223,8 @@ def test_decommission_lifecycle_full_flow():
             {
                 "id": str(uuid.uuid4()),
                 "organization_id": "default",
-                "application_id": beta.project_id,
-                "module_id": beta.application_id,
+                "application_id": beta.application_id,
+                "module_id": beta.module_id,
                 "project_name": "AppBeta",
                 "project_application": "frontend",
                 "name": "react",
@@ -232,8 +238,8 @@ def test_decommission_lifecycle_full_flow():
     triage_repo.upsert_triage(
         org="default",
         clean_cve="CVE-2021-23337",
-        project_name="AppAlpha",
-        app_name="auth-service",
+        application_name="AppAlpha",
+        module_name="auth-service",
         status="Open",
         vex_status="affected",
         ticket_id="SEC-101",
@@ -254,7 +260,7 @@ def test_decommission_lifecycle_full_flow():
 
     # 2. Decommission AppAlpha via PATCH /api/v1/applications/{target}/lifecycle-status
     r = client.patch(
-        f"/api/v1/applications/{alpha.project_id}/lifecycle-status",
+        f"/api/v1/applications/{alpha.application_id}/lifecycle-status",
         headers=headers,
         json={"lifecycle_status": "Decommissioned"},
     )
@@ -418,7 +424,7 @@ def test_decommission_lifecycle_full_flow():
 
     # 13. Mark Active restores everything
     r = client.patch(
-        f"/api/v1/applications/{alpha.project_id}/lifecycle-status",
+        f"/api/v1/applications/{alpha.application_id}/lifecycle-status",
         headers=headers,
         json={"lifecycle_status": "Active"},
     )
@@ -446,17 +452,17 @@ def test_bulk_scan_blocks_decommissioned_app():
 
     alpha = catalog.ensure_named("default", "DecomCorp", "core-api")
     client.patch(
-        f"/api/v1/applications/{alpha.project_id}/lifecycle-status",
+        f"/api/v1/applications/{alpha.application_id}/lifecycle-status",
         headers=headers,
         json={"lifecycle_status": "Decommissioned"},
     )
 
-    # Calling bulk endpoint with decommissioned project_name returns 409
-    csv_content = b"row,repository_url,project_name,application_name,version,branch\n1,https://github.com/org/core,DecomCorp,core-api,1.0.0,main\n"
+    # Calling bulk endpoint with decommissioned application_name returns 409
+    csv_content = b"row,repository_url,application_name,module_name,version,branch\n1,https://github.com/org/core,DecomCorp,core-api,1.0.0,main\n"
     r = client.post(
         "/api/v1/scans/bulk",
         headers=headers,
-        data={"project_name": "DecomCorp"},
+        data={"application_name": "DecomCorp"},
         files={"file": ("bulk.csv", csv_content, "text/csv")},
     )
     assert r.status_code == 409

@@ -117,7 +117,8 @@ async def update_bulk_lifecycle_status(bulk_id: str, request: Request):
 
     db = request.app.state.db
     rows = db.execute(
-        """SELECT DISTINCT project_id, catalog_project_id, bulk_file_name
+        """SELECT DISTINCT COALESCE(NULLIF(application_name, ''), application_id) AS application_ref,
+                           catalog_application_id, bulk_file_name
            FROM scans
            WHERE bulk_scan_id = ? AND organization_id = ?""",
         (bulk_id, org),
@@ -126,8 +127,8 @@ async def update_bulk_lifecycle_status(bulk_id: str, request: Request):
         return error_response("BULK_NOT_FOUND", "not found", rid, 404)
 
     now = utcnow()
-    app_targets = list({str(r["project_id"]) for r in rows if r["project_id"]})
-    cat_ids = list({str(r["catalog_project_id"]) for r in rows if r["catalog_project_id"]})
+    app_targets = list({str(r["application_ref"]) for r in rows if r["application_ref"]})
+    cat_ids = list({str(r["catalog_application_id"]) for r in rows if r["catalog_application_id"]})
     with db.lock:
         for t in app_targets:
             db.execute(
