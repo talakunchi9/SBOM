@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
 import { Application, SBOMComponent, Vulnerability } from '../../types';
+import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
 
 function matchesTargetApplication(itemApp: string | undefined, targetName: string): boolean {
   const a = (itemApp || '').trim().toLowerCase();
@@ -31,10 +32,15 @@ function matchesTargetApplication(itemApp: string | undefined, targetName: strin
 }
 
 export const ExportCenter: React.FC = () => {
-  const { projects, components, vulnerabilities, showDecommissioned, addToast } = useAppState();
+  const { projects, components, vulnerabilities, scansHistory, showDecommissioned, addToast } = useAppState();
 
-  // Scope selection
-  const [selectedApplicationId, setSelectedApplicationId] = useState<string>('all');
+  // Scope selection (Application -> Module -> Scan)
+  const [scopeValue, setScopeValue] = useState<ScopeValue>({
+    project: 'all',
+    app: 'all',
+    scan: 'all',
+  });
+  const selectedApplicationId = scopeValue.project;
   const [activeCategory, setActiveCategory] = useState<'all' | 'application-details' | 'regulatory' | 'sboms' | 'attestation'>('all');
   const [includeHashes, setIncludeHashes] = useState<boolean>(true);
   const [includeVex, setIncludeVex] = useState<boolean>(true);
@@ -55,46 +61,64 @@ export const ExportCenter: React.FC = () => {
 
   // Filtered application list
   const activeApplications: Application[] = useMemo(() => {
-    if (selectedApplicationId === 'all') return visibleApplications;
-    return visibleApplications.filter((p) => p.id === selectedApplicationId);
-  }, [visibleApplications, selectedApplicationId]);
+    if (scopeValue.project === 'all') return visibleApplications;
+    const targetLower = scopeValue.project.trim().toLowerCase();
+    return visibleApplications.filter(
+      (p) => p.name.trim().toLowerCase() === targetLower || p.id === scopeValue.project
+    );
+  }, [visibleApplications, scopeValue.project]);
 
-  // Filtered components
+  // Filtered components (Application + Module + Scan)
   const activeComponents: SBOMComponent[] = useMemo(() => {
-    if (selectedApplicationId === 'all') {
-      if (showDecommissioned) return components;
-      const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
-      return components.filter((c) => {
-        const appName = (c.application || c.project || '').trim().toLowerCase();
-        return !appName || activeNames.has(appName);
-      });
-    }
-    const target = visibleApplications.find((p) => p.id === selectedApplicationId);
-    if (!target) return [];
-    return components.filter((c) => matchesTargetApplication(c.application || c.project, target.name));
-  }, [components, visibleApplications, selectedApplicationId, showDecommissioned]);
+    const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
+    return components.filter((c) => {
+      const compApp = (c.application || c.project || '').trim().toLowerCase();
+      if (scopeValue.project === 'all') {
+        if (!showDecommissioned && compApp && !activeNames.has(compApp)) return false;
+      } else {
+        if (!matchesTargetApplication(c.application || c.project, scopeValue.project)) return false;
+      }
+      if (scopeValue.app !== 'all') {
+        const compMod = (c.module || c.projectApplication || '').trim().toLowerCase();
+        if (compMod !== scopeValue.app.trim().toLowerCase()) return false;
+      }
+      if (scopeValue.scan !== 'all' && c.scanId && c.scanId !== scopeValue.scan) {
+        return false;
+      }
+      return true;
+    });
+  }, [components, visibleApplications, scopeValue, showDecommissioned]);
 
-  // Filtered vulnerabilities
+  // Filtered vulnerabilities (Application + Module + Scan)
   const activeVulns: Vulnerability[] = useMemo(() => {
-    if (selectedApplicationId === 'all') {
-      if (showDecommissioned) return vulnerabilities;
-      const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
-      return vulnerabilities.filter((v) => {
-        const appName = (v.project || v.application || '').trim().toLowerCase();
-        return !appName || activeNames.has(appName);
-      });
-    }
-    const target = visibleApplications.find((p) => p.id === selectedApplicationId);
-    if (!target) return [];
-    return vulnerabilities.filter((v) => matchesTargetApplication(v.project || v.application, target.name));
-  }, [vulnerabilities, visibleApplications, selectedApplicationId, showDecommissioned]);
+    const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
+    return vulnerabilities.filter((v) => {
+      const vulnApp = (v.project || v.application || '').trim().toLowerCase();
+      if (scopeValue.project === 'all') {
+        if (!showDecommissioned && vulnApp && !activeNames.has(vulnApp)) return false;
+      } else {
+        if (!matchesTargetApplication(v.project || v.application, scopeValue.project)) return false;
+      }
+      if (scopeValue.app !== 'all') {
+        const vulnMod = (v.module || v.application || '').trim().toLowerCase();
+        if (vulnMod !== scopeValue.app.trim().toLowerCase()) return false;
+      }
+      if (scopeValue.scan !== 'all' && v.scanId && v.scanId !== scopeValue.scan) {
+        return false;
+      }
+      return true;
+    });
+  }, [vulnerabilities, visibleApplications, scopeValue, showDecommissioned]);
 
-  // Selected application display label
+  // Selected application / module display label
   const selectedApplicationLabel = useMemo(() => {
-    if (selectedApplicationId === 'all') return 'All Applications / Overall Portfolio';
-    const p = visibleApplications.find((app) => app.id === selectedApplicationId);
-    return p ? `${p.name}${p.version ? ` (${p.version})` : ''}` : 'Selected Application';
-  }, [visibleApplications, selectedApplicationId]);
+    if (scopeValue.project === 'all') return 'All Applications / Overall Portfolio';
+    if (scopeValue.app !== 'all') return `${scopeValue.project} / ${scopeValue.app}`;
+    const p = visibleApplications.find(
+      (app) => app.name.trim().toLowerCase() === scopeValue.project.trim().toLowerCase() || app.id === scopeValue.project
+    );
+    return p ? `${p.name}${p.version ? ` (${p.version})` : ''}` : scopeValue.project;
+  }, [visibleApplications, scopeValue]);
 
   // Trigger file download helper
   const triggerDownload = (fileName: string, content: string, mimeType: string) => {
@@ -711,28 +735,19 @@ export const ExportCenter: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <h1></h1>
 
-          {/* Quick Scope Filter & Reset */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 shadow-2xs">
-              <Folder className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 shrink-0">Scope:</span>
-              <select
-                value={selectedApplicationId}
-                onChange={(e) => setSelectedApplicationId(e.target.value)}
-                className="text-xs font-semibold bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none cursor-pointer pr-1"
-              >
-                <option value="all">All Applications / Overall Portfolio</option>
-                {visibleApplications.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}{p.version ? ` (${p.version})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {/* Quick Scope Filter (Application -> Module -> Scan) & Reset */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <ScopeSelector
+              value={scopeValue}
+              onChange={setScopeValue}
+              projects={projects}
+              vulnerabilities={vulnerabilities}
+              scansHistory={scansHistory}
+            />
 
             <button
               onClick={() => {
-                setSelectedApplicationId('all');
+                setScopeValue({ project: 'all', app: 'all', scan: 'all' });
                 setActiveCategory('all');
               }}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs transition-colors cursor-pointer shrink-0"

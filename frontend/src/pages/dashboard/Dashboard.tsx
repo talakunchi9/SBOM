@@ -27,6 +27,7 @@ import {
   Cell,
 } from 'recharts';
 import { useAppState } from '../../context/AppStateContext';
+import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
 
 // Relative timestamp formatter helper
 function formatRelativeTime(dateStr?: string): string {
@@ -69,8 +70,19 @@ export const Dashboard: React.FC = () => {
     triageRecords,
   } = useAppState();
 
-  // Shared Chrome Header State
-  const [selectedApplication, setSelectedApplication] = useState<string>('all');
+  // Shared Chrome Header State (Application -> Module -> Scan)
+  const [scopeValue, setScopeValue] = useState<ScopeValue>({
+    project: 'all',
+    app: 'all',
+    scan: 'all',
+  });
+  const selectedApplication = useMemo(() => {
+    if (scopeValue.project === 'all') return 'all';
+    const match = projects.find(
+      (p) => p.name.toLowerCase() === scopeValue.project.toLowerCase() || p.id === scopeValue.project
+    );
+    return match ? match.id : scopeValue.project;
+  }, [projects, scopeValue.project]);
   const [timeRange, setTimeRange] = useState<'7D' | '30D' | '90D'>('30D');
 
   // Resilient State: empty, loading, error simulation
@@ -104,7 +116,7 @@ export const Dashboard: React.FC = () => {
 
   // ---------- Derive all data from AppState ----------
 
-  // Filter vulnerabilities by selected project & decommission status
+  // Filter vulnerabilities by selected Application / Module / Scan & decommission status
   const filteredVulnerabilities = useMemo(() => {
     let base = vulnerabilities;
     if (!showDecommissioned) {
@@ -114,17 +126,27 @@ export const Dashboard: React.FC = () => {
         return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
       });
     }
-    if (selectedApplication === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedApplication);
-    if (!proj) return base;
-    return base.filter(
-      (v) =>
-        v.project?.toLowerCase() === proj.name.toLowerCase() ||
-        v.application?.toLowerCase() === proj.name.toLowerCase()
-    );
-  }, [vulnerabilities, selectedApplication, projects, showDecommissioned, decommAppNames]);
+    if (scopeValue.project !== 'all') {
+      const targetApp = scopeValue.project.toLowerCase().trim();
+      base = base.filter(
+        (v) =>
+          (v.project || '').toLowerCase().trim() === targetApp ||
+          (v.application || '').toLowerCase().trim() === targetApp
+      );
+    }
+    if (scopeValue.app !== 'all') {
+      const targetMod = scopeValue.app.toLowerCase().trim();
+      base = base.filter(
+        (v) => (v.module || v.application || '').toLowerCase().trim() === targetMod
+      );
+    }
+    if (scopeValue.scan !== 'all') {
+      base = base.filter((v) => !v.scanId || v.scanId === scopeValue.scan);
+    }
+    return base;
+  }, [vulnerabilities, scopeValue, showDecommissioned, decommAppNames]);
 
-  // Filter components by selected project & decommission status
+  // Filter components by selected Application / Module / Scan & decommission status
   const filteredComponents = useMemo(() => {
     let base = components;
     if (!showDecommissioned) {
@@ -134,17 +156,27 @@ export const Dashboard: React.FC = () => {
         return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
       });
     }
-    if (selectedApplication === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedApplication);
-    if (!proj) return base;
-    return base.filter(
-      (c) =>
-        c.project?.toLowerCase() === proj.name.toLowerCase() ||
-        c.projectApplication?.toLowerCase() === proj.name.toLowerCase()
-    );
-  }, [components, selectedApplication, projects, showDecommissioned, decommAppNames]);
+    if (scopeValue.project !== 'all') {
+      const targetApp = scopeValue.project.toLowerCase().trim();
+      base = base.filter(
+        (c) =>
+          (c.application || c.project || '').toLowerCase().trim() === targetApp ||
+          (c.projectApplication || '').toLowerCase().trim() === targetApp
+      );
+    }
+    if (scopeValue.app !== 'all') {
+      const targetMod = scopeValue.app.toLowerCase().trim();
+      base = base.filter(
+        (c) => (c.module || c.projectApplication || '').toLowerCase().trim() === targetMod
+      );
+    }
+    if (scopeValue.scan !== 'all') {
+      base = base.filter((c) => !c.scanId || c.scanId === scopeValue.scan);
+    }
+    return base;
+  }, [components, scopeValue, showDecommissioned, decommAppNames]);
 
-  // Filter scans by selected project & decommission status
+  // Filter scans by selected Application / Module / Scan & decommission status
   const filteredScans = useMemo(() => {
     let base = scansHistory;
     if (!showDecommissioned) {
@@ -154,15 +186,25 @@ export const Dashboard: React.FC = () => {
         return sStatus !== 'decommissioned' && !decommAppNames.has(pKey);
       });
     }
-    if (selectedApplication === 'all') return base;
-    const proj = projects.find((p) => p.id === selectedApplication);
-    if (!proj) return base;
-    return base.filter(
-      (s) =>
-        s.targetProject?.toLowerCase() === proj.name.toLowerCase() ||
-        s.appService?.toLowerCase() === proj.name.toLowerCase()
-    );
-  }, [scansHistory, selectedApplication, projects, showDecommissioned, decommAppNames]);
+    if (scopeValue.project !== 'all') {
+      const targetApp = scopeValue.project.toLowerCase().trim();
+      base = base.filter(
+        (s) =>
+          (s.applicationName || s.targetProject || '').toLowerCase().trim() === targetApp ||
+          (s.appService || '').toLowerCase().trim() === targetApp
+      );
+    }
+    if (scopeValue.app !== 'all') {
+      const targetMod = scopeValue.app.toLowerCase().trim();
+      base = base.filter(
+        (s) => (s.moduleName || s.appService || '').toLowerCase().trim() === targetMod
+      );
+    }
+    if (scopeValue.scan !== 'all') {
+      base = base.filter((s) => s.id === scopeValue.scan);
+    }
+    return base;
+  }, [scansHistory, scopeValue, showDecommissioned, decommAppNames]);
 
   // Severity counts from filtered vulnerabilities (with fallback to project aggregates)
   const severityCounts = useMemo(() => {
@@ -694,23 +736,14 @@ export const Dashboard: React.FC = () => {
               <span>Show decommissioned</span>
             </label> */}
 
-            {/* Project Scope */}
-            <div className="relative inline-flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs hover:border-gray-300 dark:hover:border-gray-600 transition-colors">
-              <Folder className="w-3.5 h-3.5 text-gray-500 dark:text-gray-400 absolute left-2.5 pointer-events-none" />
-              <select
-                value={selectedApplication}
-                onChange={(e) => setSelectedApplication(e.target.value)}
-                className="appearance-none pl-8 pr-7 py-1.5 text-xs font-semibold bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer whitespace-nowrap"
-              >
-                <option value="all">All Applications</option>
-                {activeProjects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} {showDecommissioned && (p.lifecycleStatus || '').toLowerCase() === 'decommissioned' ? ' (Decommissioned)' : ''}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2 pointer-events-none" />
-            </div>
+            {/* Application -> Module -> Scan Scope */}
+            <ScopeSelector
+              value={scopeValue}
+              onChange={setScopeValue}
+              projects={projects}
+              vulnerabilities={vulnerabilities}
+              scansHistory={scansHistory}
+            />
 
             <button
               onClick={() => navigate('/security-scans/new')}

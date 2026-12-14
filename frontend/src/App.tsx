@@ -25,8 +25,14 @@ const Settings = lazy(() => import('./pages/settings').then((m) => ({ default: m
 const NotFound = lazy(() => import('./pages/common/NotFound').then((m) => ({ default: m.NotFound })));
 
 const RouteFallback: React.FC = () => (
-  <div className="flex items-center justify-center min-h-[40vh] text-xs font-semibold text-gray-500 dark:text-gray-400">
-    Loading view...
+  <div className="flex flex-col items-center justify-center min-h-[45vh] gap-3">
+    <div className="relative flex items-center justify-center w-10 h-10">
+      <div className="absolute inset-0 rounded-full border-2 border-blue-200 dark:border-blue-900/60" />
+      <div className="w-10 h-10 rounded-full border-2 border-transparent border-t-blue-600 dark:border-t-blue-400 animate-spin" />
+    </div>
+    <span className="text-xs font-semibold tracking-wide text-gray-500 dark:text-gray-400 animate-pulse">
+      Loading view...
+    </span>
   </div>
 );
 
