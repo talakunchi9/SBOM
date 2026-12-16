@@ -102,8 +102,16 @@ export const Dashboard: React.FC = () => {
         if (p.id) set.add(p.id.toLowerCase().trim());
       }
     }
+    for (const s of scansHistory) {
+      if (s.isBulkAggregate) continue;
+      const status = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase().trim();
+      if (status === 'decommissioned' || status === 'inactive') {
+        if (s.applicationName) set.add(s.applicationName.toLowerCase().trim());
+        if (s.targetProject) set.add(s.targetProject.toLowerCase().trim());
+      }
+    }
     return set;
-  }, [projects]);
+  }, [projects, scansHistory]);
 
   // Active projects list respecting showDecommissioned toggle
   const activeProjects = useMemo(() => {
@@ -151,8 +159,8 @@ export const Dashboard: React.FC = () => {
     let base = components;
     if (!showDecommissioned) {
       base = base.filter((c) => {
-        const pKey = (c.project || '').toLowerCase().trim();
-        const aKey = (c.projectApplication || '').toLowerCase().trim();
+        const pKey = (c.application || c.project || '').toLowerCase().trim();
+        const aKey = (c.module || c.projectApplication || '').toLowerCase().trim();
         return !decommAppNames.has(pKey) && !decommAppNames.has(aKey);
       });
     }
@@ -181,9 +189,9 @@ export const Dashboard: React.FC = () => {
     let base = scansHistory;
     if (!showDecommissioned) {
       base = base.filter((s) => {
-        const pKey = (s.targetProject || '').toLowerCase().trim();
+        const pKey = (s.applicationName || s.targetProject || '').toLowerCase().trim();
         const sStatus = (s.lifecycleStatus || (s as any).lifecycle_status || '').toLowerCase();
-        return sStatus !== 'decommissioned' && !decommAppNames.has(pKey);
+        return sStatus !== 'decommissioned' && sStatus !== 'inactive' && !decommAppNames.has(pKey);
       });
     }
     if (scopeValue.project !== 'all') {
@@ -880,12 +888,12 @@ export const Dashboard: React.FC = () => {
 
           <div className="my-auto pt-1">
             <div className="text-[32px] sm:text-[34px] font-extrabold text-[#0F172A] dark:text-[#F8FAFC] tracking-tight font-sans leading-none">
-              {projects.length}
+              {activeProjects.length}
             </div>
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-[#475569] dark:text-[#94A3B8] border-t border-[#F1F5F9] dark:border-[#1E293B] pt-2.5">
-            <span className="truncate">{projects.length} registered applications</span>
+            <span className="truncate">{activeProjects.length} registered applications</span>
           </div>
         </div>
 

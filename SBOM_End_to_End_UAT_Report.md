@@ -199,4 +199,21 @@ From [Sidebar.tsx](file:///C:/Users/Dell/Desktop/SBOM/frontend/src/components/la
 
 ## 19. Overall Product Readiness Assessment
 
-The **backend engine, PostgreSQL data model, scan/SBOM/vulnerability lifecycle, and multi-tenant isolation are production-capable** for single-organization workflows. For **multi-company commercial readiness**, implementing the **Organization switcher (P1)** and **wiring Export Center to backend scan snapshots (P2)** are required before customer onboarding, followed by an interactive Chrome/Playwright UI pass.
+## 20. Live Chrome Browser UAT Re-Test Results (`http://10.50.30.173:5173`)
+
+Executed directly in Chrome via DevTools MCP across all five active modules:
+
+1. **Dashboard (`/dashboard`) — PASS**
+   - Verified KPIs (`Overall Risk: 98/100`, `Total Applications: 2`, `Total Scans: 3`, `Vulnerable Libraries: 6`, `Unique CVEs: 25`, `Threat Severity Breakdown: 37`).
+   - Tested `ScopeSelector`: `All Applications & Modules` → `Omniviah` (`34/100`, `14` Unique CVEs) → `Omniviah / Backend` (`4/100`, `2` Unique CVEs). `0` JS errors, all APIs `200 OK`.
+2. **Security Scans (`/security-scans`) — PARTIAL / BLOCKED (File Upload)**
+   - Launch Scan form and Scan Result Details (`SBOM / Frontend`: `18` components, `23` findings, Dependency Usage Summary, Stage Log) **PASSED**.
+   - File upload (`empty.json` / `v1_package.json`) was **BLOCKED** by `chrome_devtools` MCP `upload_file` workspace restriction (files in `scratch/uat_data/` are outside `c:\Users\Dell\Desktop\SBOM`).
+3. **Software Inventory (`/software-inventory`) — PASS**
+   - `73` components, Occurrences Drawer (`@eslint/js`), `Applications & Microservices` (`SBOM`, `Omniviah` persisted on reload), and `SBOM Artifacts` (`3` CycloneDX-1.5 artifacts persisted on reload) all **PASSED** with `0` JS errors.
+4. **Vulnerability Management (`/vulnerabilities`) — PASS (1 Bug Observed)**
+   - Opened `CVE-2026-41305` and transitioned `Open -> Accepted` with justification (`PATCH /api/v1/vulnerabilities/CVE-2026-41305/status [200]`).
+   - **Bug Observed (Medium):** Switching to the `History` tab showed `Audit History: 0 Events — No status history available.` despite `GET /api/v1/vulnerabilities/CVE-2026-41305/history?application=SBOM&module=Frontend [200]`.
+5. **Export Center (`/export-center`) — PASS**
+   - Switched category tabs (`Regulatory Compliance`) and opened `CERT-In 28-Column Regulatory Matrix` Preview modal cleanly with `0` JS errors.
+

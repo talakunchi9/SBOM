@@ -11,7 +11,21 @@ router = APIRouter(tags=["vulnerabilities"])
 
 
 @router.get("/api/v1/vulnerabilities")
-def list_vulnerabilities(request: Request, scope: str = "latest", scan_id: str = ""):
+def list_vulnerabilities(
+    request: Request,
+    scope: str = "latest",
+    scan_id: str = "",
+    severity: str = "",
+    status: str = "",
+    vex_status: str = "",
+    application: str = "",
+    module: str = "",
+    q: str = "",
+    sort_by: str = "severity",
+    sort_dir: str = "desc",
+    limit: int | None = None,
+    offset: int = 0,
+):
     org = org_from_request(request)
     rid = rid_from_request(request)
     scans = request.app.state.scans
@@ -20,6 +34,10 @@ def list_vulnerabilities(request: Request, scope: str = "latest", scan_id: str =
     norm_scope = (scope or "latest").strip().lower()
     if norm_scope not in {"latest", "all"}:
         return error_response("INVALID_INPUT", "scope must be 'latest' or 'all'", rid, 400)
+    if limit is not None and (limit < 1 or limit > 1000):
+        return error_response("INVALID_INPUT", "limit must be between 1 and 1000", rid, 400)
+    if offset < 0:
+        return error_response("INVALID_INPUT", "offset must be >= 0", rid, 400)
     inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
     data = vuln_service.list_scoped_vulnerabilities(
         scans,
@@ -28,6 +46,16 @@ def list_vulnerabilities(request: Request, scope: str = "latest", scan_id: str =
         scope=norm_scope,
         scan_id=(scan_id or "").strip(),
         include_decommissioned=inc_decom,
+        severity=(severity or "").strip(),
+        status=(status or "").strip(),
+        vex_status=(vex_status or "").strip(),
+        application=(application or "").strip(),
+        module=(module or "").strip(),
+        q=(q or "").strip(),
+        sort_by=(sort_by or "severity").strip(),
+        sort_dir=(sort_dir or "desc").strip(),
+        limit=limit,
+        offset=offset,
     )
     return envelope(data, rid)
 
@@ -108,9 +136,16 @@ def get_vulnerability_history(
     request: Request,
     project: str = "",
     application: str = "",
+    module: str = "",
 ):
     org = org_from_request(request)
     rid = rid_from_request(request)
     db = request.app.state.db
-    items = list_cve_history(db, org, cve_id, project=project, application=application)
+    if module:
+        app_name = application
+        mod_name = module
+    else:
+        app_name = project
+        mod_name = application
+    items = list_cve_history(db, org, cve_id, project=app_name, application=mod_name)
     return envelope({"cve": cve_id.strip().upper(), "items": items, "total": len(items)}, rid)

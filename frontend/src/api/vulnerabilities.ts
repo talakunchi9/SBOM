@@ -151,6 +151,9 @@ export interface ScopedVulnerabilityItem extends ApiVulnMatch {
 export interface ScopedVulnerabilitiesResponse {
   scope: string;
   scan_ids: string[];
+  total?: number;
+  limit?: number | null;
+  offset?: number;
   summary: { total: number; critical: number; high: number; medium: number; low: number };
   items: ScopedVulnerabilityItem[];
 }
@@ -158,13 +161,33 @@ export interface ScopedVulnerabilitiesResponse {
 export async function listScopedVulnerabilities(params?: {
   scope?: 'latest' | 'all';
   scanId?: string;
+  severity?: string;
+  status?: string;
+  vexStatus?: string;
+  application?: string;
+  module?: string;
+  q?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
   signal?: AbortSignal;
   include_decommissioned?: boolean;
-}): Promise<{ summary: ScopedVulnerabilitiesResponse['summary']; items: Vulnerability[]; scanIds: string[] }> {
+}): Promise<{ summary: ScopedVulnerabilitiesResponse['summary']; items: Vulnerability[]; scanIds: string[]; total: number }> {
   const query = new URLSearchParams();
-  if (params?.scanId) query.set('scan_id', params.scanId);
+  if (params?.scanId && params.scanId !== 'all') query.set('scan_id', params.scanId);
   else query.set('scope', params?.scope || 'latest');
   if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
+  if (params?.severity && params.severity !== 'All') query.set('severity', params.severity);
+  if (params?.status && params.status !== 'All') query.set('status', params.status);
+  if (params?.vexStatus && params.vexStatus !== 'All') query.set('vex_status', params.vexStatus);
+  if (params?.application && params.application !== 'all') query.set('application', params.application);
+  if (params?.module && params.module !== 'all') query.set('module', params.module);
+  if (params?.q && params.q.trim()) query.set('q', params.q.trim());
+  if (params?.sortBy) query.set('sort_by', params.sortBy);
+  if (params?.sortDir) query.set('sort_dir', params.sortDir);
+  if (params?.limit !== undefined && params.limit > 0) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined && params.offset > 0) query.set('offset', String(params.offset));
   const data = await request<ScopedVulnerabilitiesResponse>(`/api/v1/vulnerabilities?${query.toString()}`, {
     signal: params?.signal,
   });
@@ -187,6 +210,7 @@ export async function listScopedVulnerabilities(params?: {
     summary: data?.summary || { total: mapped.length, critical: 0, high: 0, medium: 0, low: 0 },
     items: mapped,
     scanIds: data?.scan_ids || [],
+    total: data?.total ?? mapped.length,
   };
 }
 

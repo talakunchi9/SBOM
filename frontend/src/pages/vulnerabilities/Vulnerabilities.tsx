@@ -53,6 +53,21 @@ export const Vulnerabilities: React.FC = () => {
   const [vexFilter, setVexFilter] = useState<string>('All');
   const [scanScopedVulns, setScanScopedVulns] = useState<Vulnerability[] | null>(null);
   const [loadingScanScope, setLoadingScanScope] = useState<boolean>(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(15);
+  const [sortBy, setSortBy] = useState<string>('severity');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>(searchQuery);
+  const [serverPageData, setServerPageData] = useState<{
+    items: Vulnerability[];
+    total: number;
+    summary: { total: number; critical: number; high: number; medium: number; low: number };
+  } | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearchQuery(searchQuery), 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     const nextStatus = searchParams.get('status') || 'All';
@@ -60,27 +75,46 @@ export const Vulnerabilities: React.FC = () => {
     if (nextStatus !== 'All') setShowFiltersPanel(true);
   }, [searchParams]);
 
-  // Fetch specific older scan vulnerabilities when user selects a non-default scan/version
+  // Fetch server-filtered and paginated vulnerabilities from backend
   useEffect(() => {
-    if (!scanFilter || scanFilter === 'all') {
-      setScanScopedVulns(null);
-      return;
-    }
     const controller = new AbortController();
     setLoadingScanScope(true);
     listScopedVulnerabilities({
-      scanId: scanFilter,
+      scope: 'latest',
+      scanId: scanFilter && scanFilter !== 'all' ? scanFilter : undefined,
+      application: applicationFilter !== 'all' ? applicationFilter : undefined,
+      module: appFilter !== 'all' ? appFilter : undefined,
+      severity: selectedSeverity !== 'All' ? selectedSeverity : undefined,
+      status: statusFilter !== 'All' ? statusFilter : undefined,
+      vexStatus: vexFilter !== 'All' ? vexFilter : undefined,
+      q: debouncedSearchQuery.trim() || undefined,
+      sortBy,
+      sortDir,
       include_decommissioned: showDecommissioned,
+      limit: pageSize,
+      offset: (currentPage - 1) * pageSize,
       signal: controller.signal,
     })
       .then((res) => {
         if (!controller.signal.aborted) {
-          setScanScopedVulns(res.items);
+          setServerPageData({
+            items: res.items,
+            total: res.total,
+            summary: res.summary,
+          });
+          if (scanFilter && scanFilter !== 'all') {
+            setScanScopedVulns(res.items);
+          } else {
+            setScanScopedVulns(null);
+          }
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setScanScopedVulns(null);
+          setServerPageData(null);
+          if (scanFilter && scanFilter !== 'all') {
+            setScanScopedVulns(null);
+          }
         }
       })
       .finally(() => {
@@ -89,7 +123,20 @@ export const Vulnerabilities: React.FC = () => {
         }
       });
     return () => controller.abort();
-  }, [scanFilter, showDecommissioned]);
+  }, [
+    scanFilter,
+    applicationFilter,
+    appFilter,
+    selectedSeverity,
+    statusFilter,
+    vexFilter,
+    debouncedSearchQuery,
+    sortBy,
+    sortDir,
+    showDecommissioned,
+    currentPage,
+    pageSize,
+  ]);
 
   // SC-03: Package occurrence tracking & drawer state
   const [occurrenceStats, setOccurrenceStats] = useState<
@@ -310,11 +357,6 @@ export const Vulnerabilities: React.FC = () => {
     return baseList;
   }, [vulnerabilities, scanScopedVulns, applicationFilter, scanFilter, appFilter, showDecommissioned, decommAppNames]);
 
-  const criticalCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Critical').length, [projectScopedVulns]);
-  const highCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'High').length, [projectScopedVulns]);
-  const mediumCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Medium').length, [projectScopedVulns]);
-  const lowCount = useMemo(() => projectScopedVulns.filter((v) => v.severity === 'Low').length, [projectScopedVulns]);
-
   // Auto-closed / resolved triage records that no longer appear in latest-scan findings
   const autoClosedFromTriage = useMemo<Vulnerability[]>(() => {
     if (scanFilter && scanFilter !== 'all') return [];
@@ -375,8 +417,8 @@ export const Vulnerabilities: React.FC = () => {
     return out;
   }, [triageRecords, projectScopedVulns, scanFilter, showDecommissioned, decommAppNames, applicationFilter, appFilter]);
 
-  // Filtered Vulnerabilities
-  const filtered = useMemo(() => {
+  // Pre-severity filtered list (used for fallback severity counters and CSV export)
+  const preSeverityFiltered = useMemo(() => {
     const sf = statusFilter.toLowerCase();
     const includeAutoClosedTriage = sf === 'all' || sf === 'resolved' || sf === 'closed' || sf === 'fixed';
     const sourceList = includeAutoClosedTriage
@@ -393,11 +435,7 @@ export const Vulnerabilities: React.FC = () => {
         v.project.toLowerCase().includes(q) ||
         v.description.toLowerCase().includes(q);
 
-      const matchesSeverity =
-        selectedSeverity === 'All' || v.severity.toLowerCase() === selectedSeverity.toLowerCase();
-
       const vs = (v.status || 'Open').toLowerCase();
-      const sf = statusFilter.toLowerCase();
       const matchesStatus =
         sf === 'all' ||
         vs === sf ||
@@ -409,26 +447,90 @@ export const Vulnerabilities: React.FC = () => {
       const matchesVex =
         vexFilter === 'All' || v.vexStatus.toLowerCase() === vexFilter.toLowerCase();
 
-      return matchesSearch && matchesSeverity && matchesStatus && matchesVex;
+      return matchesSearch && matchesStatus && matchesVex;
     });
-  }, [projectScopedVulns, autoClosedFromTriage, searchQuery, selectedSeverity, statusFilter, vexFilter]);
+  }, [projectScopedVulns, autoClosedFromTriage, searchQuery, statusFilter, vexFilter]);
 
-  // Systematic Pagination State
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [pageSize, setPageSize] = useState<number>(15);
+  const criticalCount = useMemo(
+    () => (serverPageData ? serverPageData.summary.critical : preSeverityFiltered.filter((v) => v.severity === 'Critical').length),
+    [serverPageData, preSeverityFiltered],
+  );
+  const highCount = useMemo(
+    () => (serverPageData ? serverPageData.summary.high : preSeverityFiltered.filter((v) => v.severity === 'High').length),
+    [serverPageData, preSeverityFiltered],
+  );
+  const mediumCount = useMemo(
+    () => (serverPageData ? serverPageData.summary.medium : preSeverityFiltered.filter((v) => v.severity === 'Medium').length),
+    [serverPageData, preSeverityFiltered],
+  );
+  const lowCount = useMemo(
+    () => (serverPageData ? serverPageData.summary.low : preSeverityFiltered.filter((v) => v.severity === 'Low').length),
+    [serverPageData, preSeverityFiltered],
+  );
+
+  // Filtered Vulnerabilities
+  const filtered = useMemo(() => {
+    if (selectedSeverity === 'All') return preSeverityFiltered;
+    return preSeverityFiltered.filter(
+      (v) => v.severity.toLowerCase() === selectedSeverity.toLowerCase(),
+    );
+  }, [preSeverityFiltered, selectedSeverity]);
+
+  // Options for Application & Module dropdowns inside the Filters panel
+  const filterApplicationOptions = useMemo(() => {
+    const names = new Set<string>();
+    (projects || []).forEach((p) => {
+      const status = (p.lifecycleStatus || (p as any).lifecycle_status || '').toLowerCase().trim();
+      if (!showDecommissioned && (status === 'decommissioned' || status === 'inactive')) return;
+      if (p.name) names.add(p.name.trim());
+    });
+    (scansHistory || []).forEach((s) => {
+      if (s.isBulkAggregate) return;
+      const name = (s.targetProject || '').trim();
+      if (!name) return;
+      if (!showDecommissioned && decommAppNames.has(name.toLowerCase())) return;
+      names.add(name);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [projects, scansHistory, showDecommissioned, decommAppNames]);
+
+  const filterModuleOptions = useMemo(() => {
+    const names = new Set<string>();
+    const targetApp = applicationFilter !== 'all' ? applicationFilter.toLowerCase().trim() : '';
+    (scansHistory || []).forEach((s) => {
+      if (s.isBulkAggregate) return;
+      const appName = (s.targetProject || '').trim();
+      const modName = (s.appService || '').trim();
+      if (!modName) return;
+      if (!showDecommissioned && (decommAppNames.has(appName.toLowerCase()) || decommAppNames.has(modName.toLowerCase()))) return;
+      if (targetApp && appName.toLowerCase() !== targetApp) return;
+      names.add(modName);
+    });
+    (vulnerabilities || []).forEach((v) => {
+      const appName = (v.project || '').trim();
+      const modName = (v.application || '').trim();
+      if (!modName) return;
+      if (!showDecommissioned && (decommAppNames.has(appName.toLowerCase()) || decommAppNames.has(modName.toLowerCase()))) return;
+      if (targetApp && appName.toLowerCase() !== targetApp) return;
+      names.add(modName);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [scansHistory, vulnerabilities, applicationFilter, showDecommissioned, decommAppNames]);
 
   // Reset to page 1 whenever filters or search query change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedSeverity, statusFilter, vexFilter, applicationFilter]);
+  }, [searchQuery, selectedSeverity, statusFilter, vexFilter, applicationFilter, appFilter, scanFilter, sortBy, sortDir, showDecommissioned]);
 
-  // Pagination calculations
-  const totalItems = filtered.length;
+  // Pagination calculations (prefer server-side totals & slices when available)
+  const totalItems = serverPageData ? serverPageData.total : filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
   const startIndex = (safeCurrentPage - 1) * pageSize;
   const endIndex = Math.min(startIndex + pageSize, totalItems);
-  const paginatedVulnerabilities = filtered.slice(startIndex, endIndex);
+  const paginatedVulnerabilities = serverPageData
+    ? serverPageData.items
+    : filtered.slice(startIndex, endIndex);
 
   // SC-03: Fetch occurrence statistics for paginated vulnerabilities
   useEffect(() => {
@@ -967,7 +1069,7 @@ export const Vulnerabilities: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowFiltersPanel(!showFiltersPanel)}
-              className={`px-3 py-2 text-xs font-semibold rounded-xl border transition-all inline-flex items-center gap-1.5 cursor-pointer ${showFiltersPanel || statusFilter !== 'All' || vexFilter !== 'All'
+              className={`px-3 py-2 text-xs font-semibold rounded-xl border transition-all inline-flex items-center gap-1.5 cursor-pointer ${showFiltersPanel || selectedSeverity !== 'All' || statusFilter !== 'All' || vexFilter !== 'All' || applicationFilter !== 'all' || appFilter !== 'all'
                 ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-600 dark:text-blue-400'
                 : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
                 }`}
@@ -997,6 +1099,21 @@ export const Vulnerabilities: React.FC = () => {
         {showFiltersPanel && (
           <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center gap-3 flex-wrap text-xs">
             <div className="flex items-center gap-1.5">
+              <span className="text-gray-400 font-medium">Severity:</span>
+              <select
+                value={selectedSeverity}
+                onChange={(e) => setSelectedSeverity(e.target.value)}
+                className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none"
+              >
+                <option value="All">All Severities</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
               <span className="text-gray-400 font-medium">Status:</span>
               <select
                 value={statusFilter}
@@ -1010,6 +1127,44 @@ export const Vulnerabilities: React.FC = () => {
               </select>
             </div>
 
+            {/* <div className="flex items-center gap-1.5">
+              <span className="text-gray-400 font-medium">Application:</span>
+              <select
+                value={applicationFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  handleScopeChange({ project: val, app: 'all', scan: 'all' });
+                }}
+                className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none max-w-[180px]"
+              >
+                <option value="all">All Applications</option>
+                {filterApplicationOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-gray-400 font-medium">Module:</span>
+              <select
+                value={appFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  handleScopeChange({ project: applicationFilter, app: val, scan: 'all' });
+                }}
+                className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none max-w-[180px]"
+              >
+                <option value="all">All Modules</option>
+                {filterModuleOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div> */}
+
             <div className="flex items-center gap-1.5">
               <span className="text-gray-400 font-medium">VEX:</span>
               <select
@@ -1021,16 +1176,45 @@ export const Vulnerabilities: React.FC = () => {
                 <option value="affected">Affected</option>
                 <option value="not_affected">Not Affected</option>
                 <option value="fixed">Fixed</option>
+                <option value="under_investigation">Under Investigation</option>
               </select>
             </div>
 
-            {(statusFilter !== 'All' || vexFilter !== 'All' || searchQuery) && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-gray-400 font-medium">Sort:</span>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="px-2.5 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none"
+              >
+                <option value="severity">Severity</option>
+                <option value="cvss">CVSS Score</option>
+                <option value="cve_id">CVE ID</option>
+                <option value="package">Package</option>
+                <option value="status">Status</option>
+                <option value="completed_at">Detected Date</option>
+              </select>
+              <select
+                value={sortDir}
+                onChange={(e) => setSortDir(e.target.value as 'asc' | 'desc')}
+                className="px-2 py-1 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none"
+              >
+                <option value="desc">Desc</option>
+                <option value="asc">Asc</option>
+              </select>
+            </div>
+
+            {(selectedSeverity !== 'All' || statusFilter !== 'All' || vexFilter !== 'All' || applicationFilter !== 'all' || appFilter !== 'all' || sortBy !== 'severity' || sortDir !== 'desc' || searchQuery) && (
               <button
                 type="button"
                 onClick={() => {
+                  setSelectedSeverity('All');
                   setStatusFilter('All');
                   setVexFilter('All');
+                  setSortBy('severity');
+                  setSortDir('desc');
                   setSearchQuery('');
+                  handleScopeChange('all');
                 }}
                 className="text-gray-400 hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 ml-auto cursor-pointer"
               >
