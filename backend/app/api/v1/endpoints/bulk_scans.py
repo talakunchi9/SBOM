@@ -76,6 +76,7 @@ async def bulk_upload(
     return envelope(aggregate, rid, 202)
 
 
+@router.get("/api/v1/scans/bulk/{bulk_id}")
 @router.get("/api/v1/bulk-scans/{bulk_id}")
 def get_bulk(bulk_id: str, request: Request):
     rid = rid_from_request(request)

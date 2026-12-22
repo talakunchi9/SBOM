@@ -1225,6 +1225,7 @@ export const SoftwareInventory: React.FC = () => {
               projects={projects}
               vulnerabilities={vulnerabilities}
               scansHistory={scansHistory}
+              components={components}
             />
             {/* Filter Toggle Button */}
             <button
@@ -1269,15 +1270,15 @@ export const SoftwareInventory: React.FC = () => {
               <span>Add Inventory</span>
             </button>
 
-            {/* Upload File Button - Opens Excel/CSV Upload Modal */}
-            {/* <button
+            {/* Upload SBOM File Button - Opens SBOM / Spreadsheet Upload Modal */}
+            <button
               onClick={() => setUploadInventoryModalOpen(true)}
               className="px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap transition-all"
-              title="Upload Inventory Excel or CSV File"
+              title="Upload SBOM file (CycloneDX, SPDX) or spreadsheet"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Upload File</span>
-            </button> */}
+              <span>Upload SBOM File</span>
+            </button>
 
             {/* Export CSV Button */}
             <button

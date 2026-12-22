@@ -320,9 +320,23 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
     navigate(`/vulnerabilities?${params.toString()}`);
   };
 
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [onClose]);
+
   return createPortal(
-    <div className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn">
-      <div className="bg-white dark:bg-[#111827] rounded-xl max-w-4xl w-full max-h-[88vh] overflow-y-auto p-6 shadow-2xl border border-gray-200 dark:border-gray-800 space-y-4">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] w-screen h-screen flex items-center justify-center bg-black/60 p-4 animate-fadeIn"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-[#111827] rounded-xl max-w-4xl w-full max-h-[88vh] overflow-y-auto p-6 shadow-2xl border border-gray-200 dark:border-gray-800 space-y-4"
+      >
         <div className="flex items-start justify-between gap-3 pb-3 border-b border-gray-100 dark:border-gray-800">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -342,17 +356,17 @@ export const ScanResultDetails: React.FC<ScanResultDetailsProps> = ({
                 >
                   {(() => {
                     const v = (job.releaseTag || '').trim();
-                    if (!v) return 'v1.0.0';
+                    if (!v || v.toUpperCase() === 'UNKNOWN') return 'v1.0.0';
                     return v.toLowerCase().startsWith('v') ? v : `v${v}`;
                   })()}
                 </span>
               )}
             </div>
-            {/* <p className="text-xs text-gray-500 mt-1">
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
               {job.isBulkAggregate
-                ? `Batch ID: ${job.bulkId || job.id}`
-                : `${job.appService || 'Application'} · ${job.releaseTag || 'UNKNOWN'} · ${job.id}`}
-            </p> */}
+                ? `Bulk Scan · ${items.length} module(s)`
+                : `Module: ${job.appService || 'Main'}`}
+            </p>
           </div>
           <button type="button" onClick={onClose} className="p-1 text-gray-400 hover:text-gray-600 cursor-pointer">
             <X className="w-5 h-5" />

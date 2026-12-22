@@ -1428,8 +1428,7 @@ export const Dashboard: React.FC = () => {
                           ? `${scan.source.slice(0, 20)}...`
                           : scan.source
                         : 'Workspace';
-                      const versionLabel =
-                        scan.releaseTag || (scan.id ? `v${scan.id.slice(0, 5)}` : 'v1.0');
+                      const versionLabel = scan.releaseTag || 'v1.0.0';
                       const relativeTime = formatRelativeTime(scan.completedAt || scan.timestamp);
 
                       return (

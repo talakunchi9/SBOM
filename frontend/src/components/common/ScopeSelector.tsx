@@ -11,7 +11,7 @@ import {
   History,
   X,
 } from 'lucide-react';
-import type { Project, ScanJob, Vulnerability } from '../../types';
+import type { Project, SBOMComponent, ScanJob, Vulnerability } from '../../types';
 import { useAppState } from '../../context/AppStateContext';
 import { ScanHistoryModal } from './ScanHistoryModal';
 
@@ -27,6 +27,7 @@ interface ScopeSelectorProps {
   projects?: Project[];
   vulnerabilities?: Vulnerability[];
   scansHistory?: ScanJob[];
+  components?: SBOMComponent[];
   loadingScan?: boolean;
   className?: string;
 }
@@ -37,6 +38,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   projects = [],
   vulnerabilities = [],
   scansHistory = [],
+  components = [],
   loadingScan = false,
   className = '',
 }) => {
@@ -146,6 +148,12 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       if (!showDecommissioned && (sStatus === 'decommissioned' || sStatus === 'inactive' || decommAppNames.has((s.targetProject || '').toLowerCase().trim()))) return;
       if (s.targetProject) appSet.add(s.targetProject);
     });
+    (components || []).forEach((c) => {
+      const appName = (c.application || c.project || '').trim();
+      if (!appName) return;
+      if (!showDecommissioned && decommAppNames.has(appName.toLowerCase())) return;
+      appSet.add(appName);
+    });
 
     const apps = Array.from(appSet).sort((a, b) => a.localeCompare(b));
 
@@ -203,6 +211,25 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
         }
       });
 
+      (components || []).forEach((c) => {
+        const compApp = (c.application || c.project || '').toLowerCase().trim();
+        const compMod = (c.module || c.projectApplication || '').trim();
+        if (compApp === appKey && compMod) {
+          const modKey = compMod.toLowerCase();
+          if (!moduleMap.has(modKey)) {
+            const modVulns = (vulnerabilities || []).filter(
+              (item) =>
+                (item.project || '').toLowerCase().trim() === appKey &&
+                (item.application || '').toLowerCase().trim() === modKey
+            );
+            moduleMap.set(modKey, {
+              name: compMod,
+              vulnCount: modVulns.length,
+            });
+          }
+        }
+      });
+
       const modules = Array.from(moduleMap.values()).sort((a, b) => a.name.localeCompare(b.name));
 
       return {
@@ -212,7 +239,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
         modules,
       };
     });
-  }, [projects, vulnerabilities, scansHistory, showDecommissioned, decommAppNames]);
+  }, [projects, vulnerabilities, scansHistory, components, showDecommissioned, decommAppNames]);
 
   // Compute selected scope display label
   const selectedLabel = useMemo(() => {

@@ -12,6 +12,8 @@ export interface ApiInventoryComponent {
   version: string;
   project: string;
   project_application: string;
+  application_name?: string;
+  module_name?: string;
   field_type: ComponentFieldType;
   license: string;
   cves: number;
@@ -27,6 +29,8 @@ export interface ApiInventoryComponent {
 export interface InventoryComponentInput {
   project: string;
   project_application: string;
+  application_name?: string;
+  module_name?: string;
   project_id?: string;
   application_id?: string;
   name: string;
@@ -139,8 +143,8 @@ export function mapInventoryComponent(row: ApiInventoryComponent): SBOMComponent
     name: row.name,
     packageName: row.package_name || row.name,
     version: row.version,
-    project: row.project,
-    projectApplication: row.project_application,
+    project: row.project || row.application_name || '',
+    projectApplication: row.project_application || row.module_name || '',
     fieldType: row.field_type || 'Library',
     license: mapLicense(row.license),
     trustScore: 90,

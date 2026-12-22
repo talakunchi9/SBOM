@@ -390,7 +390,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await Promise.all(
           completed.map(async (done) => {
             try {
-              const stats = await loadScanResults(done.id, done.project_id || done.application_name || '', done.application_name || '', { skipVulns: Boolean(scopedVulns?.items), skipComponents: true });
+              const appTarget = done.application_name || done.project_id || '';
+              const modTarget = (done as any).module_name || (done.project_id && done.application_name && done.project_id !== done.application_name ? done.application_name : 'Main');
+              const stats = await loadScanResults(done.id, appTarget, modTarget, { skipVulns: Boolean(scopedVulns?.items), skipComponents: true });
               scanStatsMap.set(done.id, {
                 componentsFound: stats.components,
                 cvesFound: stats.cves,
@@ -572,7 +574,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         { file: params.localFile, folderFiles: params.localFolder },
         params.projectName,
         params.appService,
-        params.releaseTag || 'UNKNOWN',
+        (params.releaseTag || '').trim() || 'v1.0.0',
         { projectId: params.projectId, applicationId: params.applicationId },
         params.description,
         {
@@ -581,6 +583,13 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           developmentType: params.developmentType,
           vendorName: params.vendorName,
           moduleType: params.moduleType,
+        },
+        (info) => {
+          addToast({
+            type: 'warning',
+            title: 'Folder File Limit Reached',
+            message: `Uploaded ${info.included} of ${info.total} files (manifests prioritized). ${info.skipped} additional source file(s) were skipped (e.g. ${info.skippedSample.join(', ')}).`,
+          });
         },
       );
       createdId = created.scan_id;
@@ -820,7 +829,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
         publish(finished);
         if (!job.bulkId) {
-          announce(finished, `${counts.components} components, ${counts.cves} CVEs.`, 'success');
+          if (counts.components === 0) {
+            announce(
+              finished,
+              '0 components extracted. No supported dependency manifests or declared packages were found.',
+              'warning',
+            );
+          } else {
+            announce(finished, `${counts.components} components, ${counts.cves} CVEs.`, 'success');
+          }
         }
         setLatestScanId(job.id);
         try {
@@ -847,6 +864,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       } catch {
         loadedResults.current.delete(job.id);
+        publish(job);
       }
     };
 
@@ -926,13 +944,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (stopped) return;
           const next = api.applyScanUpdate(current, status, events);
           if (current.status === 'cancelled' && next.status !== 'cancelled') return;
-          publish(next);
+          if (next.status === 'completed') {
+            await finishCounts(next);
+          } else {
+            publish(next);
+          }
           if (next.status === 'failed') {
             announce(next, next.errorMessage || 'The worker reported a failure.', 'error');
           } else if (next.status === 'cancelled') {
             announced.current.add(next.id);
-          } else if (next.status === 'completed') {
-            await finishCounts(next);
           }
         } catch {
           // The next tick retries.

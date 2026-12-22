@@ -438,10 +438,10 @@ export const AddInventoryComponent: React.FC = () => {
                 type="button"
                 onClick={() => setUploadModalOpen(true)}
                 className="px-4 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg shadow-sm shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer transition-all hover:scale-[1.01]"
-                title="Upload Excel or CSV file"
+                title="Upload SBOM file (CycloneDX, SPDX) or spreadsheet"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Upload File</span>
+                <span>Upload SBOM File</span>
               </button>
               <button
                 type="submit"

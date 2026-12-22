@@ -45,6 +45,7 @@ import { useAppState } from '../../context/AppStateContext';
 import type { ScanJob } from '../../types';
 import { ApplicationModuleSelect } from '../../components/common/ApplicationModuleSelect';
 import { checkScanDuplicate, type CatalogRecord } from '../../api/client';
+import { MAX_UPLOAD_SIZE_BYTES, MAX_UPLOAD_SIZE_LABEL } from '../../api/scans';
 import {
   filesFromDataTransfer,
   fileTypesIn,
@@ -70,6 +71,7 @@ import { LiveScanMonitorTab } from './components/LiveScanMonitorTab';
 import { ScanHistoryTab } from './components/ScanHistoryTab';
 import { AuditLogsTab } from './components/AuditLogsTab';
 import { ScanSchedulesTab, CreateScheduleModal, type ScanScheduleItem } from './components/ScanSchedulesTab';
+import { NoDependenciesModal } from './components/NoDependenciesModal';
 
 export const SecurityScans: React.FC = () => {
   const { tab } = useParams<{ tab?: string }>();
@@ -779,6 +781,10 @@ export const SecurityScans: React.FC = () => {
         addToast({ type: 'error', title: 'Empty File', message: `The file "${localFile.name}" is empty (0 bytes). Empty files cannot be scanned.` });
         return;
       }
+      if (localFile && localFile.size > MAX_UPLOAD_SIZE_BYTES) {
+        addToast({ type: 'error', title: 'File Too Large', message: `The file "${localFile.name}" exceeds the maximum upload limit (${MAX_UPLOAD_SIZE_LABEL}).` });
+        return;
+      }
       if (localFolder.length > 0 && localFolder.every((f) => f.file.size === 0)) {
         addToast({ type: 'error', title: 'Empty Folder', message: 'The selected folder contains only empty files (0 bytes). Empty folders cannot be scanned.' });
         return;
@@ -824,6 +830,10 @@ export const SecurityScans: React.FC = () => {
       }
       if (localFile && localFile.size === 0) {
         addToast({ type: 'error', title: 'Empty File', message: `The file "${localFile.name}" is empty (0 bytes). Empty files cannot be scanned.` });
+        return;
+      }
+      if (localFile && localFile.size > MAX_UPLOAD_SIZE_BYTES) {
+        addToast({ type: 'error', title: 'File Too Large', message: `The file "${localFile.name}" exceeds the maximum upload limit (${MAX_UPLOAD_SIZE_LABEL}).` });
         return;
       }
       if (localFolder.length > 0 && localFolder.every((f) => f.file.size === 0)) {
@@ -939,6 +949,29 @@ export const SecurityScans: React.FC = () => {
   // SUB-PAGE 2: LIVE JOBS STATE & LOGIC
   // =========================================================================
   const [now, setNow] = useState(() => Date.now());
+  const seenOpenScanIdsRef = useRef<Set<string>>(new Set());
+  const promptedNoDepsScanIdsRef = useRef<Set<string>>(new Set());
+  const [noDepsModalScan, setNoDepsModalScan] = useState<ScanJob | null>(null);
+
+  useEffect(() => {
+    if (!activeScan) return;
+    if (isOpenStatus(activeScan.status)) {
+      seenOpenScanIdsRef.current.add(activeScan.id);
+      return;
+    }
+    if (
+      activeScan.status === 'completed' &&
+      !activeScan.isBulkAggregate &&
+      activeScan.componentsFound === 0 &&
+      (activeScan.cvesFound ?? 0) === 0 &&
+      seenOpenScanIdsRef.current.has(activeScan.id) &&
+      !promptedNoDepsScanIdsRef.current.has(activeScan.id)
+    ) {
+      promptedNoDepsScanIdsRef.current.add(activeScan.id);
+      setNoDepsModalScan(activeScan);
+    }
+  }, [activeScan]);
+
   useEffect(() => {
     if (!activeScan || !isOpenStatus(activeScan.status)) return;
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -2567,7 +2600,7 @@ export const SecurityScans: React.FC = () => {
                   {localModalTab === 'files' ? 'Drag & Drop or Browse files.' : 'Drag & Drop or Browse folder.'}
                 </p>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                  Max size limit 400 MB
+                  Max size limit 5 GB
                 </p>
                 <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
                   {localModalTab === 'files'
@@ -2756,6 +2789,17 @@ export const SecurityScans: React.FC = () => {
         </div>,
         document.body
       )}
+
+      {/* No Dependencies Found Popup */}
+      <NoDependenciesModal
+        scan={noDepsModalScan}
+        onClose={() => setNoDepsModalScan(null)}
+        onViewLogs={(scan) => {
+          setNoDepsModalScan(null);
+          setSelectedScanId(scan.id);
+          setTab('live');
+        }}
+      />
 
       {/* Rescan Options Modal (Scenario 10) */}
       {rescanTargetJob && createPortal(

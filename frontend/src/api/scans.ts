@@ -5,6 +5,7 @@
 import type { BulkScanItemView, Ecosystem, LicenseType, SBOMComponent, ScanEventView, ScanJob, ScanStatus, Severity } from '../types';
 import { formatDuration } from '../pages/scans/scanProgress';
 import { ApiError, BASE, request } from './http';
+import { isManifestRelativePath } from '../pages/scans/localFolder';
 import { mapLicense } from './inventory';
 import { ApiVulnMatch, titleSeverity } from './vulnerabilities';
 
@@ -170,6 +171,45 @@ export function scanVulnerabilities(id: string, params?: { include_decommissione
   return request(`/api/v1/scans/${id}/vulnerabilities${query}`);
 }
 
+export const MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024 * 1024;
+export const MAX_UPLOAD_SIZE_LABEL = '5 GB';
+
+const BINARY_OR_ARTIFACT_EXTS = new Set([
+  '.dll', '.exe', '.pdb', '.so', '.dylib', '.a', '.lib', '.o', '.obj',
+  '.nupkg', '.snupkg', '.jar', '.war', '.ear', '.class', '.pyc', '.pyo',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.svg', '.bmp', '.tiff',
+  '.woff', '.woff2', '.ttf', '.eot', '.otf', '.mp3', '.mp4', '.webm', '.pdf',
+  '.map', '.cache', '.suo', '.user', '.lockb',
+]);
+
+function filterUploadableFolderFiles(
+  folderFiles: { file: File; relativePath: string }[],
+): { file: File; relativePath: string }[] {
+  const skip = new Set([
+    '.git', '.svn', '.hg', 'node_modules', 'vendor', 'venv', '.venv', 'env',
+    'dist', 'target', 'build', 'out', 'bin', 'obj', '.vs', '.next',
+    '.idea', '.vscode', '__pycache__', '.pytest_cache', '.mypy_cache',
+    '.gradle', 'coverage', 'bower_components', 'packages',
+  ]);
+  const filtered = folderFiles.filter((item) => {
+    if (item.file.size <= 0) return false;
+    const rel = item.relativePath.replace(/\\/g, '/');
+    const parts = rel.split('/').filter(Boolean);
+    if (parts.slice(0, -1).some((p) => skip.has(p.toLowerCase()))) return false;
+    const base = (parts[parts.length - 1] || '').toLowerCase();
+    const dotIdx = base.lastIndexOf('.');
+    if (dotIdx !== -1 && BINARY_OR_ARTIFACT_EXTS.has(base.slice(dotIdx))) return false;
+    return true;
+  });
+  // Prioritize manifests and lockfiles first so the 450-file cap never drops dependency files
+  return filtered.sort((a, b) => {
+    const aManifest = isManifestRelativePath(a.relativePath) ? 0 : 1;
+    const bManifest = isManifestRelativePath(b.relativePath) ? 0 : 1;
+    if (aManifest !== bManifest) return aManifest - bManifest;
+    return a.relativePath.localeCompare(b.relativePath);
+  });
+}
+
 export function checkScanDuplicate(input: {
   applicationName: string;
   moduleName: string;
@@ -187,7 +227,9 @@ export function checkScanDuplicate(input: {
     body.append('file', input.file);
   }
   if (input.folderFiles && input.folderFiles.length > 0) {
-    for (const item of input.folderFiles) {
+    const uploadable = filterUploadableFolderFiles(input.folderFiles);
+    const toSend = uploadable.length > 0 ? uploadable : input.folderFiles.filter((f) => f.file.size > 0);
+    for (const item of toSend.slice(0, 450)) {
       body.append('files', item.file, item.relativePath);
     }
   }
@@ -210,14 +252,31 @@ export function createLocalScan(
     vendorName?: string;
     moduleType?: string;
   },
+  onLimitWarning?: (info: { total: number; included: number; skipped: number; skippedSample: string[] }) => void,
 ): Promise<{ scan_id: string; status?: string; stage?: string }> {
   const body = new FormData();
   if (source.folderFiles && source.folderFiles.length > 0) {
-    const nonZero = source.folderFiles.filter((item) => item.file.size > 0);
+    const filtered = filterUploadableFolderFiles(source.folderFiles);
+    const nonZero = filtered.length > 0 ? filtered : source.folderFiles.filter((item) => item.file.size > 0);
     if (nonZero.length === 0) {
       throw new ApiError('EMPTY_FILE', 'The selected folder contains only empty files (0 bytes). Empty folders cannot be scanned.');
     }
-    for (const item of nonZero) {
+    const maxFiles = 450;
+    const selected = nonZero.slice(0, maxFiles);
+    const totalSelectedBytes = selected.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+    if (totalSelectedBytes > MAX_UPLOAD_SIZE_BYTES) {
+      throw new ApiError('UPLOAD_TOO_LARGE', `Selected folder files exceed the maximum allowed upload size (${MAX_UPLOAD_SIZE_LABEL}).`);
+    }
+    if (nonZero.length > maxFiles && onLimitWarning) {
+      const skippedItems = nonZero.slice(maxFiles);
+      onLimitWarning({
+        total: nonZero.length,
+        included: selected.length,
+        skipped: skippedItems.length,
+        skippedSample: skippedItems.slice(0, 5).map((i) => i.relativePath),
+      });
+    }
+    for (const item of selected) {
       const rel = item.relativePath.replace(/\\/g, '/');
       const base = rel.split('/').pop() || item.file.name;
       body.append('files', item.file, base);
@@ -227,13 +286,16 @@ export function createLocalScan(
     if (source.file.size === 0) {
       throw new ApiError('EMPTY_FILE', `The file "${source.file.name}" is empty (0 bytes). Empty files cannot be scanned.`);
     }
+    if (source.file.size > MAX_UPLOAD_SIZE_BYTES) {
+      throw new ApiError('UPLOAD_TOO_LARGE', `The file "${source.file.name}" exceeds the maximum allowed upload size (${MAX_UPLOAD_SIZE_LABEL}).`);
+    }
     body.append('file', source.file);
   } else {
     throw new ApiError('INVALID_INPUT', 'Choose a folder, a zip archive, or a manifest file.');
   }
   body.append('application_name', project);
   body.append('module_name', application);
-  body.append('version', version || 'UNKNOWN');
+  body.append('version', (version || '').trim() || 'v1.0.0');
   if (ids?.projectId) body.append('application_id', ids.projectId);
   if (ids?.applicationId) body.append('module_id', ids.applicationId);
   if (description) body.append('description', description);
@@ -405,7 +467,7 @@ export function mapScan(scan: ApiScan): ScanJob {
   const status = mapStatus(scan.status, scan.stage);
   const settled = status === 'completed' || status === 'failed' || status === 'cancelled';
   const appName = scan.application_name || scan.project_id || '';
-  const modName = scan.module_name || scan.application_name || '';
+  const modName = scan.module_name || (scan.project_id && scan.application_name && scan.project_id !== scan.application_name ? scan.application_name : 'Main');
   return {
     id: scan.id,
     targetProject: appName,
@@ -541,7 +603,7 @@ export function childJobsFromBulk(bulk: ApiBulk): ScanJob[] {
     return {
       id: item.scan_id as string,
       targetProject: item.application_name || item.project_name || groupName,
-      appService: item.module_name || item.application_name || '',
+      appService: item.module_name || (item.project_name && item.application_name && item.project_name !== item.application_name ? item.application_name : 'Main'),
       releaseTag: item.version || 'UNKNOWN',
       scanType: 'Bulk Scan' as const,
       source: item.repository_url || 'No repository URL',

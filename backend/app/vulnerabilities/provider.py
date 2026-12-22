@@ -110,7 +110,12 @@ class VulnProvider:
             vid = vuln.get("id") or ""
             detail = details.get(vid) or vuln
             score, vector, severity = extract_cvss_from_osv(detail)
-            fixed = _fixed_for(detail, comp.get("name") or "")
+            fixed = _fixed_for(
+                detail,
+                comp.get("name") or "",
+                ecosystem=comp.get("ecosystem") or "",
+                current_version=str(comp.get("version") or ""),
+            )
             summary = detail.get("summary") or detail.get("details") or ""
             ver_known = bool(query_version(str(comp.get("version") or "")))
             record = {
@@ -173,7 +178,12 @@ class VulnProvider:
                 continue
             comp = snap["components"][index]
             score, vector, severity = extract_cvss_from_osv(detail)
-            fixed = _fixed_for(detail, comp.get("name") or "")
+            fixed = _fixed_for(
+                detail,
+                comp.get("name") or "",
+                ecosystem=comp.get("ecosystem") or "",
+                current_version=str(comp.get("version") or ""),
+            )
             summary = detail.get("summary") or ""
             for raw_id in [detail.get("id") or "", *(detail.get("aliases") or [])]:
                 cve = str(raw_id).strip().upper()
@@ -466,24 +476,118 @@ def _advisory_severity(adv: dict) -> str:
     return mapping.get(str(raw).strip().upper(), "")
 
 
-def _fixed_for(adv: dict, name: str) -> str:
-    fallback = ""
+def _norm_ecosystem(raw: str) -> str:
+    key = str(raw or "").strip().lower()
+    aliases = {
+        "pip": "pypi",
+        "pypi": "pypi",
+        "golang": "go",
+        "go": "go",
+        "crates.io": "cargo",
+        "cargo": "cargo",
+        "composer": "packagist",
+        "packagist": "packagist",
+        "rubygems": "rubygems",
+        "gem": "rubygems",
+        "nuget": "nuget",
+        "maven": "maven",
+        "npm": "npm",
+        "pub": "pub",
+        "hex": "hex",
+        "swifturl": "swifturl",
+        "swift": "swifturl",
+    }
+    return aliases.get(key, key)
+
+
+def _parse_ver_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]] | None:
+    text = str(raw or "").strip()
+    if not text or text in {"*", "None", "unknown"}:
+        return None
+    if text.startswith(("v", "V")) and len(text) > 1 and text[1].isdigit():
+        text = text[1:]
+    text = text.split("+", 1)[0]
+    core_part, _, pre_part = text.partition("-")
+    core_nums: list[int] = []
+    for seg in core_part.split("."):
+        m = re.match(r"^(\d+)", seg)
+        if not m:
+            return None
+        core_nums.append(int(m.group(1)))
+    if not core_nums:
+        return None
+    while len(core_nums) > 1 and core_nums[-1] == 0:
+        core_nums.pop()
+    is_stable = 0 if pre_part else 1
+    pre_tokens: list[tuple[int, int | str]] = []
+    if pre_part:
+        for tok in pre_part.split("."):
+            if tok.isdigit():
+                pre_tokens.append((0, int(tok)))
+            else:
+                pre_tokens.append((1, tok.lower()))
+    return (tuple(core_nums), is_stable, tuple(pre_tokens))
+
+
+def _fixed_for(adv: dict, name: str, ecosystem: str = "", current_version: str = "") -> str:
+    """Return the most accurate same-ecosystem, same-package, branch-aware fixed version."""
+    target_name = (name or "").strip().lower()
+    target_eco = _norm_ecosystem(ecosystem)
+    cur_key = _parse_ver_key(current_version)
+
+    candidates: list[tuple[str, tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]], bool]] = []
     for affected in adv.get("affected") or []:
-        fixed = ""
+        pkg_info = affected.get("package") or {}
+        pkg_name = str(pkg_info.get("name") or "").strip().lower()
+        if not target_name or pkg_name != target_name:
+            continue
+        pkg_eco = _norm_ecosystem(str(pkg_info.get("ecosystem") or ""))
+        if target_eco and pkg_eco and pkg_eco != target_eco:
+            continue
+
         for rng in affected.get("ranges") or []:
+            intro_raw = ""
             for event in rng.get("events") or []:
+                if event.get("introduced"):
+                    intro_raw = str(event["introduced"]).strip()
                 if event.get("fixed"):
                     val = str(event["fixed"]).strip()
-                    if val and val not in {"*", "None", "unknown"}:
-                        fixed = val
-        if not fixed:
-            continue
-        pkg = ((affected.get("package") or {}).get("name") or "")
-        if pkg.lower() == name.lower():
-            return fixed
-        if not fallback:
-            fallback = fixed
-    return fallback
+                    f_key = _parse_ver_key(val)
+                    if f_key is None:
+                        continue
+                    in_range = True
+                    if cur_key is not None:
+                        if f_key <= cur_key:
+                            in_range = False
+                        elif intro_raw and intro_raw != "0":
+                            i_key = _parse_ver_key(intro_raw)
+                            if i_key is not None and cur_key < i_key:
+                                in_range = False
+                    candidates.append((val, f_key, in_range))
+
+    if not candidates:
+        return ""
+
+    valid = [c for c in candidates if c[2]] if cur_key is not None else candidates
+    pool = valid if valid else candidates
+
+    if cur_key is not None:
+        cur_major = cur_key[0][0]
+        pool.sort(
+            key=lambda item: (
+                0 if item[1][0][0] == cur_major else 1,  # same major branch first
+                0 if item[1][1] == 1 else 1,             # stable before prerelease
+                item[1],                                  # lowest version first
+            )
+        )
+    else:
+        pool.sort(
+            key=lambda item: (
+                0 if item[1][1] == 1 else 1,
+                item[1],
+            )
+        )
+    return pool[0][0]
 
 
 def _parse_mitre(doc: dict) -> dict | None:

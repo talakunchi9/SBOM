@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from openpyxl import Workbook
 
@@ -47,22 +47,61 @@ def export_snapshot(fmt: str, snap: dict) -> tuple[bytes, str]:
 def _stamp(value) -> str:
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = str(value or "")
+    text = str(value or "").strip()
     if text.endswith("+00:00"):
         text = text[:-6] + "Z"
-    return text
+    return text or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_KNOWN_SPDX_IDS = {
+    "MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause",
+    "GPL-2.0-only", "GPL-3.0-only", "LGPL-2.1-only", "LGPL-3.0-only",
+    "MPL-2.0", "Unlicense", "CC0-1.0", "0BSD", "Python-2.0",
+    "Artistic-2.0", "EPL-2.0", "AGPL-3.0-only", "WTFPL", "Zlib",
+}
+
+
+def _cdx_scope(value) -> str | None:
+    raw = str(value or "").strip().lower()
+    if raw in ("required", "runtime", "compile", "direct"):
+        return "required"
+    if raw in ("optional", "dev", "development", "test"):
+        return "optional"
+    if raw == "excluded":
+        return "excluded"
+    return None
+
+
+def _cdx_license(value) -> list[dict] | None:
+    lic = str(value or "").strip()
+    if not lic or lic.upper() in ("UNKNOWN", "NOASSERTION"):
+        return None
+    if lic in _KNOWN_SPDX_IDS:
+        return [{"license": {"id": lic}}]
+    return [{"license": {"name": lic}}]
+
+
+def _spdx_license(value) -> str:
+    lic = str(value or "").strip()
+    if not lic or lic.upper() == "UNKNOWN":
+        return "NOASSERTION"
+    return lic
 
 
 def _cyclonedx(snap: dict) -> bytes:
     components = []
     by_id = {}
+    used_refs: set[str] = set()
     root_name = snap.get("module_name") or snap.get("module_id") or snap.get("application_name") or snap.get("application_id") or "application"
     root_version = snap.get("application_version") or "1.0.0"
     root_ref = f"root-{root_name}"
+    used_refs.add(root_ref)
 
     for comp in snap.get("components") or []:
         comp_id = str(comp.get("id") or comp.get("purl") or comp.get("name") or "")
-        bom_ref = comp.get("purl") or (f"comp-{comp_id}" if comp_id else f"comp-{len(components)}")
+        base_ref = comp.get("purl") or (f"comp-{comp_id}" if comp_id else f"comp-{len(components)}")
+        bom_ref = base_ref if base_ref not in used_refs else f"{base_ref}-{len(components)}"
+        used_refs.add(bom_ref)
         by_id[comp_id] = bom_ref
         item = {
             "type": "library",
@@ -74,10 +113,12 @@ def _cyclonedx(snap: dict) -> bytes:
             item["purl"] = comp["purl"]
         if comp.get("cpe"):
             item["cpe"] = comp["cpe"]
-        if comp.get("scope"):
-            item["scope"] = comp["scope"]
-        if comp.get("license"):
-            item["licenses"] = [{"license": {"name": comp["license"]}}]
+        cdx_scope = _cdx_scope(comp.get("scope"))
+        if cdx_scope:
+            item["scope"] = cdx_scope
+        cdx_licenses = _cdx_license(comp.get("license"))
+        if cdx_licenses:
+            item["licenses"] = cdx_licenses
         raw = comp.get("raw") or {}
         hashes = raw.get("hashes") if isinstance(raw.get("hashes"), dict) else {}
         h_list = []
@@ -121,22 +162,26 @@ def _cyclonedx(snap: dict) -> bytes:
         seen_vulns.add(vkey)
         sev = str(vm.get("severity") or "UNKNOWN").upper()
         cvss = float(vm.get("cvss_score") or 0)
-        vulnerabilities.append({
+        rating: dict = {
+            "source": {"name": str(vm.get("source") or "NVD")},
+            "score": cvss,
+            "severity": sev.lower() if sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else "unknown",
+        }
+        if cvss > 0 or vm.get("cvss_vector"):
+            rating["method"] = "CVSSv31"
+        vec = str(vm.get("cvss_vector") or "").strip()
+        if vec:
+            rating["vector"] = vec
+        vuln_entry: dict = {
             "bom-ref": f"vuln-{vid}-{idx}",
             "id": vid,
             "source": {"name": str(vm.get("source") or "NVD")},
-            "ratings": [
-                {
-                    "source": {"name": str(vm.get("source") or "NVD")},
-                    "score": cvss,
-                    "severity": sev.lower() if sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else "unknown",
-                    "method": "CVSSv31",
-                    "vector": str(vm.get("cvss_vector") or ""),
-                }
-            ],
+            "ratings": [rating],
             "description": str(vm.get("description") or f"Vulnerability {vid}"),
-            "affects": [{"ref": affects_ref}],
-        })
+        }
+        if affects_ref:
+            vuln_entry["affects"] = [{"ref": affects_ref}]
+        vulnerabilities.append(vuln_entry)
 
     graph: dict[str, list[str]] = {}
     for dep in snap.get("dependencies") or []:
@@ -219,8 +264,8 @@ def _spdx(snap: dict) -> bytes:
             "name": comp.get("name") or f"component-{i}",
             "versionInfo": _or(comp.get("version"), "NOASSERTION"),
             "downloadLocation": "NOASSERTION",
-            "licenseConcluded": _or(comp.get("license"), "NOASSERTION"),
-            "licenseDeclared": _or(comp.get("license"), "NOASSERTION"),
+            "licenseConcluded": _spdx_license(comp.get("license")),
+            "licenseDeclared": _spdx_license(comp.get("license")),
             "copyrightText": "NOASSERTION",
             "filesAnalyzed": False,
         }
@@ -261,6 +306,7 @@ def _spdx(snap: dict) -> bytes:
         "documentNamespace": f"https://spdx.org/spdxdocs/{clean_name}-{snap_id}",
         "creationInfo": {
             "created": _stamp(snap.get("generated_at")),
+            "licenseListVersion": "3.22",
             "creators": [
                 f"Tool: {snap.get('scanner_name') or 'S-BOM-Engine'}-{snap.get('scanner_version') or '1.5.0'}",
                 "Organization: Security Operations",

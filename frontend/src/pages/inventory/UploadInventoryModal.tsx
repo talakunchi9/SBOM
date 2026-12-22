@@ -19,7 +19,8 @@ import {
 import type { Ecosystem, LicenseType, Severity, SBOMComponent } from '../../types';
 import { parseUploadedSbom } from './parseUploadedSbom';
 import { ApplicationModuleSelect } from '../../components/common/ApplicationModuleSelect';
-import type { CatalogRecord } from '../../api/client';
+import { ApiError, type CatalogRecord } from '../../api/client';
+import { createLocalScan, MAX_UPLOAD_SIZE_BYTES, MAX_UPLOAD_SIZE_LABEL } from '../../api/scans';
 
 export interface UploadInventoryModalProps {
   isOpen: boolean;
@@ -109,7 +110,7 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
   initialApplication,
   onSuccess,
 }) => {
-  const { addToast, projects, addComponent, addComponents } = useAppState();
+  const { addToast, projects, addComponent, addComponents, refreshAppState } = useAppState();
 
   const [selectedProject, setSelectedProject] = useState<CatalogRecord | null>(
     initialProject ? { id: initialProject, name: initialProject } as CatalogRecord : null,
@@ -133,35 +134,42 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Download your Excel file (BOM_Component_Dummy_Data.xlsx), embedded above as base64
+  // Generate a clean sample Excel file without legacy Project columns
   const handleDownloadSampleFile = () => {
     try {
-      const binary = atob(SAMPLE_BOM_XLSX_BASE64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-      const blob = new Blob([bytes], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
-
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = SAMPLE_FILE_NAME;
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-
-      // Give the browser time to start the download before cleaning up
-      setTimeout(() => {
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-      }, 1500);
+      const sampleRows = [
+        {
+          'Component Name': 'express',
+          'Package Name': 'express',
+          Version: '4.18.2',
+          Ecosystem: 'npm',
+          License: 'MIT',
+          'Field Type': 'Library',
+          'P-URL': 'pkg:npm/express@4.18.2',
+          Vulnerabilities: 0,
+          'Risk Level': 'Safe',
+        },
+        {
+          'Component Name': 'lodash',
+          'Package Name': 'lodash',
+          Version: '4.17.20',
+          Ecosystem: 'npm',
+          License: 'MIT',
+          'Field Type': 'Library',
+          'P-URL': 'pkg:npm/lodash@4.17.20',
+          Vulnerabilities: 1,
+          'Risk Level': 'High',
+        },
+      ];
+      const ws = XLSX.utils.json_to_sheet(sampleRows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Components');
+      XLSX.writeFile(wb, SAMPLE_FILE_NAME);
 
       addToast({
         type: 'success',
         title: 'Sample File Downloaded',
-        message: `Downloaded ${SAMPLE_FILE_NAME} for software inventory onboarding.`,
+        message: `Downloaded ${SAMPLE_FILE_NAME} (scoped to the selected Application & Module).`,
       });
     } catch (err) {
       console.error('Sample download failed', err);
@@ -202,6 +210,18 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
         type: 'error',
         title: 'Empty File',
         message: `The file "${file.name}" is empty (0 bytes). Empty files cannot be scanned.`,
+      });
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+      setSelectedFile(null);
+      setSelectedFolderFiles([]);
+      setDisplayName('');
+      addToast({
+        type: 'error',
+        title: 'File Too Large',
+        message: `The file "${file.name}" exceeds the maximum upload limit (${MAX_UPLOAD_SIZE_LABEL}).`,
       });
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -280,6 +300,17 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
             type: 'error',
             title: 'Empty File',
             message: `The file "${file.name}" is empty (0 bytes). Empty files cannot be scanned.`,
+          });
+          return;
+        }
+        if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+          setSelectedFile(null);
+          setSelectedFolderFiles([]);
+          setDisplayName('');
+          addToast({
+            type: 'error',
+            title: 'File Too Large',
+            message: `The file "${file.name}" exceeds the maximum upload limit (${MAX_UPLOAD_SIZE_LABEL}).`,
           });
           return;
         }
@@ -383,6 +414,45 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
         : (selectedFolderFiles[0]?.file.name.replace(/\.[^/.]+$/, '') || 'Project Document');
       let targetProj = (projectName && projectName.trim()) || fallbackProject;
       const targetApp = (projectApplication && projectApplication.trim()) || 'backend-api';
+      const isSpreadsheet =
+        selectedFile !== null &&
+        (selectedFile.name.toLowerCase().endsWith('.csv') ||
+          selectedFile.name.toLowerCase().endsWith('.xlsx') ||
+          selectedFile.name.toLowerCase().endsWith('.xls'));
+
+      // Route SBOM / manifest / archive / folder uploads through backend scan & OSV matching pipeline
+      if (!isSpreadsheet && (selectedFile || selectedFolderFiles.length > 0)) {
+        await createLocalScan(
+          selectedFolderFiles.length > 0
+            ? { folderFiles: selectedFolderFiles }
+            : { file: selectedFile! },
+          targetProj,
+          targetApp,
+          'v1.0.0',
+          {
+            projectId: selectedProject?.id || undefined,
+            applicationId: selectedApplication?.id || undefined,
+          },
+          `SBOM upload via Software Inventory (${selectedFile?.name || 'folder'})`,
+          undefined,
+          (info) => {
+            addToast({
+              type: 'warning',
+              title: 'Folder File Limit Reached',
+              message: `Uploaded ${info.included} of ${info.total} files (manifests prioritized). ${info.skipped} additional source file(s) were skipped (e.g. ${info.skippedSample.join(', ')}).`,
+            });
+          },
+        );
+        await refreshAppState(['projects', 'inventory', 'scans', 'triage']);
+        addToast({
+          type: 'success',
+          title: 'SBOM Upload & Scan Started',
+          message: `Scan queued for "${targetProj} / ${targetApp}". Components and vulnerabilities will update from the generated SBOM snapshot.`,
+        });
+        onSuccess?.(targetProj);
+        onClose();
+        return;
+      }
 
       const parseTextContent = async (text: string, fileName: string): Promise<Partial<SBOMComponent>[]> => {
         const lower = fileName.toLowerCase();
@@ -581,16 +651,11 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
               return '';
             };
 
-            const importedProjects = new Set<string>();
-
             rows.forEach((row, idx) => {
               const compName =
                 pick(row, 'component name') || pick(row, 'package name') || pick(row, 'name') || `Component-${idx + 1}`;
               const pkgName = pick(row, 'package name') || compName;
               const version = pick(row, 'version') || '1.0.0';
-
-              const rowProject = pick(row, 'application name', 'project name') || targetProj;
-              const rowApp = pick(row, 'module', 'module name', 'project application') || targetApp;
 
               const ecoRaw = stripNote(pick(row, 'ecosystem')) || 'npm';
               const eco = ecoRaw as Ecosystem;
@@ -606,14 +671,17 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
               const purl =
                 pick(row, 'p-url', 'purl') || `pkg:${ecoRaw.toLowerCase()}/${pkgName}@${version}`;
 
-              importedProjects.add(rowProject);
-
               componentsToIngest.push({
                 name: compName,
                 packageName: pkgName,
                 version,
-                project: rowProject,
-                projectApplication: rowApp,
+                project: targetProj,
+                application: targetProj,
+                projectId: selectedProject?.id || undefined,
+                applicationId: selectedProject?.id || undefined,
+                projectApplication: targetApp,
+                module: targetApp,
+                moduleId: selectedApplication?.id || undefined,
                 fileName: selectedFile.name,
                 fieldType: fieldType as any,
                 ecosystem: eco,
@@ -628,10 +696,6 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
                 createdBy: 'Excel Upload',
               });
             });
-
-            if (importedProjects.size > 0) {
-              targetProj = Array.from(importedProjects)[0];
-            }
           } catch (err) {
             console.error('Spreadsheet parse failed', err);
           }
@@ -689,10 +753,14 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
       onClose();
     } catch (err) {
       console.error('Error submitting document', err);
+      const errMsg =
+        err instanceof ApiError
+          ? err.message
+          : 'An unexpected error occurred while processing the uploaded file.';
       addToast({
         type: 'error',
         title: 'Submission Failed',
-        message: 'An unexpected error occurred while parsing the document.',
+        message: errMsg,
       });
     } finally {
       setIsSubmitting(false);
@@ -710,10 +778,10 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-gray-900 dark:text-white tracking-tight">
-                Upload Document & Project Manifest
+                Upload SBOM File
               </h3>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                Upload Excel spreadsheets, manifests, or packages to ingest components into your inventory.
+                Upload CycloneDX (JSON/XML), SPDX (JSON/Tag-Value), project archives, or spreadsheets.
               </p>
             </div>
           </div>
@@ -810,7 +878,7 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
               </p>
 
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-xl mx-auto leading-relaxed">
-                Max size limit 400 MB
+                Max size limit 5 GB
               </p>
 
               <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5 max-w-xl mx-auto">

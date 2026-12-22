@@ -1,9 +1,11 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
   Filter,
   Download,
+  ChevronDown,
+  FileJson,
   MoreVertical,
   Layers,
   Folder,
@@ -57,6 +59,26 @@ export const Vulnerabilities: React.FC = () => {
   const [pageSize, setPageSize] = useState<number>(15);
   const [sortBy, setSortBy] = useState<string>('severity');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [exportMenuOpen, setExportMenuOpen] = useState<boolean>(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [exportMenuOpen]);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>(searchQuery);
   const [serverPageData, setServerPageData] = useState<{
     items: Vulnerability[];
@@ -78,51 +100,59 @@ export const Vulnerabilities: React.FC = () => {
   // Fetch server-filtered and paginated vulnerabilities from backend
   useEffect(() => {
     const controller = new AbortController();
-    setLoadingScanScope(true);
-    listScopedVulnerabilities({
-      scope: 'latest',
-      scanId: scanFilter && scanFilter !== 'all' ? scanFilter : undefined,
-      application: applicationFilter !== 'all' ? applicationFilter : undefined,
-      module: appFilter !== 'all' ? appFilter : undefined,
-      severity: selectedSeverity !== 'All' ? selectedSeverity : undefined,
-      status: statusFilter !== 'All' ? statusFilter : undefined,
-      vexStatus: vexFilter !== 'All' ? vexFilter : undefined,
-      q: debouncedSearchQuery.trim() || undefined,
-      sortBy,
-      sortDir,
-      include_decommissioned: showDecommissioned,
-      limit: pageSize,
-      offset: (currentPage - 1) * pageSize,
-      signal: controller.signal,
-    })
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          setServerPageData({
-            items: res.items,
-            total: res.total,
-            summary: res.summary,
-          });
-          if (scanFilter && scanFilter !== 'all') {
-            setScanScopedVulns(res.items);
-          } else {
-            setScanScopedVulns(null);
-          }
-        }
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setLoadingScanScope(true);
+      listScopedVulnerabilities({
+        scope: 'latest',
+        scanId: scanFilter && scanFilter !== 'all' ? scanFilter : undefined,
+        application: applicationFilter !== 'all' ? applicationFilter : undefined,
+        module: appFilter !== 'all' ? appFilter : undefined,
+        severity: selectedSeverity !== 'All' ? selectedSeverity : undefined,
+        status: statusFilter !== 'All' ? statusFilter : undefined,
+        vexStatus: vexFilter !== 'All' ? vexFilter : undefined,
+        q: debouncedSearchQuery.trim() || undefined,
+        sortBy,
+        sortDir,
+        include_decommissioned: showDecommissioned,
+        limit: pageSize,
+        offset: (currentPage - 1) * pageSize,
+        signal: controller.signal,
       })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setServerPageData(null);
-          if (scanFilter && scanFilter !== 'all') {
-            setScanScopedVulns(null);
+        .then((res) => {
+          if (active && !controller.signal.aborted) {
+            setServerPageData({
+              items: res.items,
+              total: res.total,
+              summary: res.summary,
+            });
+            if (scanFilter && scanFilter !== 'all') {
+              setScanScopedVulns(res.items);
+            } else {
+              setScanScopedVulns(null);
+            }
           }
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingScanScope(false);
-        }
-      });
-    return () => controller.abort();
+        })
+        .catch(() => {
+          if (active && !controller.signal.aborted) {
+            setServerPageData(null);
+            if (scanFilter && scanFilter !== 'all') {
+              setScanScopedVulns(null);
+            }
+          }
+        })
+        .finally(() => {
+          if (active && !controller.signal.aborted) {
+            setLoadingScanScope(false);
+          }
+        });
+    }, 30);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [
     scanFilter,
     applicationFilter,
@@ -677,9 +707,33 @@ export const Vulnerabilities: React.FC = () => {
     return 'No patch currently released by maintainers. Review workaround or isolate dependency.';
   };
 
+  const fetchAllFilteredVulnerabilities = async (): Promise<Vulnerability[]> => {
+    try {
+      const res = await listScopedVulnerabilities({
+        scope: 'latest',
+        scanId: scanFilter && scanFilter !== 'all' ? scanFilter : undefined,
+        application: applicationFilter !== 'all' ? applicationFilter : undefined,
+        module: appFilter !== 'all' ? appFilter : undefined,
+        severity: selectedSeverity !== 'All' ? selectedSeverity : undefined,
+        status: statusFilter !== 'All' ? statusFilter : undefined,
+        vexStatus: vexFilter !== 'All' ? vexFilter : undefined,
+        q: debouncedSearchQuery.trim() || undefined,
+        sortBy,
+        sortDir,
+        include_decommissioned: showDecommissioned,
+      });
+      if (res?.items && res.items.length > 0) return res.items;
+    } catch {
+      // Fallback to locally filtered dataset when offline
+    }
+    return filtered;
+  };
+
   // CSV Export with all comprehensive vulnerability details
-  const handleExportCsv = () => {
-    if (filtered.length === 0) {
+  const handleExportCsv = async () => {
+    setExportMenuOpen(false);
+    const exportItems = await fetchAllFilteredVulnerabilities();
+    if (exportItems.length === 0) {
       addToast({ type: 'warning', title: 'No Data to Export', message: 'No vulnerabilities match the current filter.' });
       return;
     }
@@ -713,7 +767,7 @@ export const Vulnerabilities: React.FC = () => {
       'Last Detected',
       'Status Changes',
     ];
-    const rows = filtered.map((v) => [
+    const rows = exportItems.map((v) => [
       // 1. Vulnerability Details
       csvEscape(v.cve),
       csvEscape(v.name || v.description?.split('.')[0] || v.cve),
@@ -756,7 +810,87 @@ export const Vulnerabilities: React.FC = () => {
     addToast({
       type: 'success',
       title: 'Export Successful',
-      message: `Exported ${filtered.length} vulnerabilities with full details to CSV.`,
+      message: `Exported ${exportItems.length} vulnerabilities with full details to CSV.`,
+    });
+  };
+
+  // OpenVEX v0.2.0 JSON Export
+  const handleExportVexJson = async () => {
+    setExportMenuOpen(false);
+    const exportItems = await fetchAllFilteredVulnerabilities();
+    if (exportItems.length === 0) {
+      addToast({ type: 'warning', title: 'No Data to Export', message: 'No vulnerabilities match the current filter.' });
+      return;
+    }
+
+    const toOpenVexStatus = (v: Vulnerability): 'affected' | 'fixed' | 'not_affected' | 'under_investigation' => {
+      const vex = (v.vexStatus || '').toLowerCase().trim();
+      const st = (v.status || '').toLowerCase().trim();
+      if (vex === 'fixed' || st === 'fixed') return 'fixed';
+      if (vex === 'not_affected' || st === 'accepted') return 'not_affected';
+      if (vex === 'under_investigation') return 'under_investigation';
+      return 'affected';
+    };
+
+    const seenKeys = new Set<string>();
+    const statements = exportItems.reduce<Array<{
+      vulnerability: { name: string };
+      products: Array<{ '@id': string }>;
+      status: 'affected' | 'fixed' | 'not_affected' | 'under_investigation';
+      justification?: string;
+    }>>((acc, v) => {
+      const cveName = (v.cve || '').trim();
+      const purl =
+        (v.purl || '').trim() ||
+        `pkg:${(v.ecosystem || 'npm').toLowerCase()}/${v.package}${v.version ? `@${v.version}` : ''}`;
+      const status = toOpenVexStatus(v);
+      const dedupKey = `${cveName.toUpperCase()}|${purl}|${status}`;
+      if (seenKeys.has(dedupKey)) return acc;
+      seenKeys.add(dedupKey);
+
+      const statement: {
+        vulnerability: { name: string };
+        products: Array<{ '@id': string }>;
+        status: 'affected' | 'fixed' | 'not_affected' | 'under_investigation';
+        justification?: string;
+      } = {
+        vulnerability: { name: cveName },
+        products: [{ '@id': purl }],
+        status,
+      };
+      if (status === 'not_affected' && v.justification?.trim()) {
+        statement.justification = v.justification.trim();
+      }
+      acc.push(statement);
+      return acc;
+    }, []);
+
+    const vexDoc = {
+      '@context': 'https://openvex.dev/ns/v0.2.0',
+      author: 'admin',
+      timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      version: 1,
+      statements,
+    };
+
+    const scopeSlug =
+      applicationFilter !== 'all'
+        ? applicationFilter.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
+        : 'all';
+    const blob = new Blob([JSON.stringify(vexDoc, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `vex-report-${scopeSlug}-${new Date().toISOString().slice(0, 10)}.json`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    addToast({
+      type: 'success',
+      title: 'VEX Report Exported',
+      message: `Exported ${statements.length} OpenVEX statement(s) to JSON.`,
     });
   };
 
@@ -1078,15 +1212,39 @@ export const Vulnerabilities: React.FC = () => {
               <span>Filters</span>
             </button>
 
-            {/* Export Button */}
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export</span>
-            </button>
+            {/* Export Dropdown (CSV & VEX Report JSON) */}
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export</span>
+                <ChevronDown className="w-3 h-3" />
+              </button>
+
+              {exportMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-[#111827] border border-gray-200 dark:border-gray-700 shadow-lg py-1 z-30">
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="w-full px-3.5 py-2 text-left text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportVexJson}
+                    className="w-full px-3.5 py-2 text-left text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5" />
+                    <span>VEX Report (JSON)</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Showing Count */}
             <span className="text-xs text-gray-500 dark:text-gray-400 pl-1 shrink-0">

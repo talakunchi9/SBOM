@@ -243,12 +243,16 @@ def _application_key(scan: dict[str, Any]) -> str:
 
 
 def _module_name(scan: dict[str, Any]) -> str:
-    app_name = str(scan.get("application_name") or "").strip()
-    if app_name:
-        return app_name
-    app_id = str(scan.get("application_id") or "").strip()
-    if app_id:
-        return app_id
+    mod_name = str(scan.get("module_name") or "").strip()
+    if mod_name:
+        return mod_name
+    mod_id = str(scan.get("module_id") or "").strip()
+    if mod_id:
+        return mod_id
+    if scan.get("project_id"):
+        app_name = str(scan.get("application_name") or "").strip()
+        if app_name:
+            return app_name
     return "Main"
 
 

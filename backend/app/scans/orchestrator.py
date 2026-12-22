@@ -298,6 +298,7 @@ class Orchestrator:
         added = len(snap.get("components") or [])
         skipped = int(snap.get("components_skipped") or 0)
         new_only = max(0, added - skipped)
+        manifests_detected = int((snap.get("raw_metadata") or {}).get("manifests_detected") or 0)
         auto_closed = 0
         try:
             self._record_detected_vulnerabilities(scan, snap)
@@ -307,7 +308,14 @@ class Orchestrator:
                 "Post-scan vulnerability audit/auto-close failed for scan %s: %s", scan.get("id"), exc
             )
         close_msg = f", {auto_closed} vulnerabilities auto-closed" if auto_closed > 0 else ""
-        if skipped:
+        if added == 0:
+            reason = (
+                "no supported dependency manifests or lockfiles found"
+                if manifests_detected == 0
+                else "manifests found, but 0 dependencies declared"
+            )
+            self._stage(scan["id"], "COMPLETED", f"scan complete, 0 components ({reason})")
+        elif skipped:
             self._stage(
                 scan["id"],
                 "COMPLETED",
@@ -324,6 +332,7 @@ class Orchestrator:
                 "application_name": scan.get("application_name") or scan.get("application_id") or "",
                 "module_name": scan.get("module_name") or scan.get("module_id") or "",
                 "components": added,
+                "manifests_detected": manifests_detected,
                 "existing_versions": skipped,
                 "auto_closed": auto_closed,
                 "summary": f"Scan completed for {scan.get('application_name') or scan.get('application_id') or ''} / {scan.get('module_name') or scan.get('module_id') or ''} ({added} components, {auto_closed} auto-closed)",

@@ -4,8 +4,10 @@ export interface FolderFile {
 }
 
 const SKIP_DIRS = new Set([
-  '.git', 'node_modules', 'vendor', 'venv', '.venv', 'dist', 'target', 'build',
-  '__pycache__', '.gradle',
+  '.git', '.svn', '.hg', 'node_modules', 'vendor', 'venv', '.venv', 'env',
+  'dist', 'target', 'build', 'out', 'bin', 'obj', '.vs', '.next',
+  '.idea', '.vscode', '__pycache__', '.pytest_cache', '.mypy_cache',
+  '.gradle', 'coverage', 'bower_components', 'packages',
 ]);
 
 const MANIFEST_NAMES = new Set([

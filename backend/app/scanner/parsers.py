@@ -144,6 +144,8 @@ def parse_manifest(kind: str, path: Path, rel: str) -> dict:
         return parse_json_manifest(raw, rel)
     if kind == "CYCLONEDX_XML":
         return parse_cyclonedx_xml(raw, rel)
+    if kind == "SPDX_TAG_VALUE":
+        return parse_spdx_tag_value(raw, rel)
     raise KeyError(kind)
 
 
@@ -1736,6 +1738,110 @@ def parse_cyclonedx_xml(raw: bytes, rel: str) -> dict:
             supplier=supplier_val,
         )
         res["components"].append(c)
+
+    return res
+
+
+def parse_spdx_tag_value(raw: bytes, rel: str) -> dict:
+    """Parses SPDX Tag-Value (.spdx) documents."""
+    res: dict = {"components": [], "dependencies": [], "source_manifest": rel}
+    text = raw.decode("utf-8", errors="replace")
+    packages: list[dict] = []
+    current: dict | None = None
+    relationships: list[tuple[str, str]] = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, _, val = line.partition(":")
+        key = key.strip()
+        val = val.strip()
+
+        if key == "PackageName":
+            if current and current.get("name"):
+                packages.append(current)
+            current = {
+                "spdx_id": "",
+                "name": val,
+                "version": "",
+                "license": "",
+                "supplier": "",
+                "purl": "",
+                "cpe": "",
+            }
+        elif current is not None:
+            if key == "SPDXID":
+                current["spdx_id"] = val
+            elif key == "PackageVersion" and val not in ("NOASSERTION", "NONE"):
+                current["version"] = val
+            elif key in ("PackageLicenseConcluded", "PackageLicenseDeclared"):
+                if not current["license"] and val not in ("NOASSERTION", "NONE"):
+                    current["license"] = val
+            elif key == "PackageSupplier" and val not in ("NOASSERTION", "NONE"):
+                current["supplier"] = re.sub(r"^(Organization|Person):\s*", "", val, flags=re.IGNORECASE)
+            elif key == "ExternalRef":
+                parts = val.split()
+                if len(parts) >= 3 and parts[1].lower() == "purl":
+                    current["purl"] = parts[2]
+                elif len(parts) >= 3 and "cpe" in parts[1].lower():
+                    current["cpe"] = parts[2]
+
+        if key == "Relationship":
+            # Format: SPDXRef-A DEPENDS_ON SPDXRef-B
+            r_parts = val.split()
+            if len(r_parts) >= 3 and r_parts[1] == "DEPENDS_ON":
+                relationships.append((r_parts[0], r_parts[2]))
+
+    if current and current.get("name"):
+        packages.append(current)
+
+    by_spdx_id: dict[str, str] = {}
+    for pkg in packages:
+        spdx_id = pkg.get("spdx_id") or ""
+        if spdx_id in ("SPDXRef-DOCUMENT", "SPDXRef-Package-Root"):
+            continue
+        purl = pkg.get("purl") or ""
+        eco = "generic"
+        if "pkg:npm" in purl:
+            eco = "npm"
+        elif "pkg:pypi" in purl or "pkg:pip" in purl:
+            eco = "pypi"
+        elif "pkg:maven" in purl:
+            eco = "maven"
+        elif "pkg:golang" in purl or "pkg:go" in purl:
+            eco = "go"
+        elif "pkg:cargo" in purl:
+            eco = "cargo"
+        elif "pkg:nuget" in purl:
+            eco = "nuget"
+        elif "pkg:composer" in purl:
+            eco = "composer"
+        elif "pkg:gem" in purl:
+            eco = "rubygems"
+
+        comp = _comp(
+            name=pkg["name"],
+            version=pkg["version"],
+            ecosystem=eco,
+            package_manager=eco,
+            purl=purl or (f"pkg:{eco}/{pkg['name']}@{pkg['version']}" if pkg["version"] else f"pkg:{eco}/{pkg['name']}"),
+            direct=True,
+            scope="runtime",
+            source_manifest=rel,
+            license=pkg["license"],
+            supplier=pkg["supplier"],
+            cpe=pkg["cpe"],
+        )
+        res["components"].append(comp)
+        if spdx_id:
+            by_spdx_id[spdx_id] = comp["id"]
+
+    for src_id, dst_id in relationships:
+        frm = by_spdx_id.get(src_id)
+        to = by_spdx_id.get(dst_id)
+        if frm and to:
+            res["dependencies"].append({"from_component_id": frm, "to_component_id": to})
 
     return res
 

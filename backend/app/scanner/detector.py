@@ -132,7 +132,9 @@ def match_file(base: str) -> tuple[str, str, int] | None:
         return ("HASKELL_CABAL", "hackage", 3)
     if lower in GRADLE_FILES:
         return ("JAVA_GRADLE", "maven", 3)
-    if lower.endswith(".xml") and ("bom" in lower or "cyclonedx" in lower or lower.endswith(".cdx.xml")):
+    if lower.endswith(".spdx"):
+        return ("SPDX_TAG_VALUE", "spdx", 6)
+    if lower.endswith(".xml") and ("bom" in lower or "cyclonedx" in lower or "sbom" in lower or lower.endswith((".cdx.xml", ".spdx.xml"))):
         return ("CYCLONEDX_XML", "cyclonedx", 6)
     if lower.endswith(".json"):
         if lower in IGNORED_JSON_CONFIGS or (lower.startswith("tsconfig.") and lower.endswith(".json")):
