@@ -877,9 +877,9 @@ export const UploadInventoryModal: React.FC<UploadInventoryModalProps> = ({
                 {activeTab === 'files' ? 'Drag & Drop or Browse files.' : 'Drag & Drop or Browse folder.'}
               </p>
 
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-xl mx-auto leading-relaxed">
+              {/* <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-xl mx-auto leading-relaxed">
                 Max size limit 5 GB
-              </p>
+              </p> */}
 
               <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5 max-w-xl mx-auto">
                 {activeTab === 'files'

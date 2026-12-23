@@ -1067,21 +1067,21 @@ export const SecurityScans: React.FC = () => {
       try {
         const scanId = isBulkTarget
           ? await startScan({
-              projectName: rescanTargetJob.targetProject,
-              appService: 'Batch',
-              releaseTag: '',
-              scanType: 'Bulk Scan',
-              source: rescanNewFile.name,
-              bulkFile: rescanNewFile,
-            })
+            projectName: rescanTargetJob.targetProject,
+            appService: 'Batch',
+            releaseTag: '',
+            scanType: 'Bulk Scan',
+            source: rescanNewFile.name,
+            bulkFile: rescanNewFile,
+          })
           : await startScan({
-              projectName: rescanTargetJob.targetProject,
-              appService: rescanTargetJob.appService || '',
-              releaseTag: rescanTargetJob.releaseTag || 'v1.0.0',
-              scanType: 'Local Source',
-              source: rescanNewFile.name,
-              localFile: rescanNewFile,
-            });
+            projectName: rescanTargetJob.targetProject,
+            appService: rescanTargetJob.appService || '',
+            releaseTag: rescanTargetJob.releaseTag || 'v1.0.0',
+            scanType: 'Local Source',
+            source: rescanNewFile.name,
+            localFile: rescanNewFile,
+          });
         setRescanTargetJob(null);
         setSelectedScanId(null);
         if (scanId) {
@@ -2599,9 +2599,9 @@ export const SecurityScans: React.FC = () => {
                 <p className="text-xs font-bold text-blue-600 dark:text-blue-400 group-hover:underline">
                   {localModalTab === 'files' ? 'Drag & Drop or Browse files.' : 'Drag & Drop or Browse folder.'}
                 </p>
-                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                {/* <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
                   Max size limit 5 GB
-                </p>
+                </p> */}
                 <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
                   {localModalTab === 'files'
                     ? 'Max no of file(s) 25 · Supports package manifests, .zip, .tar.gz, CycloneDX, SPDX'
