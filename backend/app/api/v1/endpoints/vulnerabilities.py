@@ -39,6 +39,7 @@ def list_vulnerabilities(
     if offset < 0:
         return error_response("INVALID_INPUT", "offset must be >= 0", rid, 400)
     inc_decom = request.query_params.get("include_decommissioned", "").lower() in ("true", "1")
+    inc_fixed = request.query_params.get("include_fixed", "").lower() in ("true", "1")
     data = vuln_service.list_scoped_vulnerabilities(
         scans,
         boms,
@@ -46,6 +47,7 @@ def list_vulnerabilities(
         scope=norm_scope,
         scan_id=(scan_id or "").strip(),
         include_decommissioned=inc_decom,
+        include_fixed=inc_fixed,
         severity=(severity or "").strip(),
         status=(status or "").strip(),
         vex_status=(vex_status or "").strip(),

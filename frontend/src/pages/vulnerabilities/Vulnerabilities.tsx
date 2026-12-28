@@ -116,6 +116,7 @@ export const Vulnerabilities: React.FC = () => {
         sortBy,
         sortDir,
         include_decommissioned: showDecommissioned,
+        include_fixed: statusFilter === 'All' || statusFilter === 'Fixed',
         limit: pageSize,
         offset: (currentPage - 1) * pageSize,
         signal: controller.signal,
@@ -721,6 +722,7 @@ export const Vulnerabilities: React.FC = () => {
         sortBy,
         sortDir,
         include_decommissioned: showDecommissioned,
+        include_fixed: statusFilter === 'All' || statusFilter === 'Fixed',
       });
       if (res?.items && res.items.length > 0) return res.items;
     } catch {

@@ -997,8 +997,11 @@ export const SecurityScans: React.FC = () => {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [rescanTargetJob, setRescanTargetJob] = useState<ScanJob | null>(null);
   const [rescanSourceChoice, setRescanSourceChoice] = useState<'previous' | 'new_file'>('previous');
+  const [rescanUploadMode, setRescanUploadMode] = useState<'file' | 'folder'>('file');
   const [rescanNewFile, setRescanNewFile] = useState<File | null>(null);
+  const [rescanNewFolder, setRescanNewFolder] = useState<FolderFile[]>([]);
   const rescanFileInputRef = useRef<HTMLInputElement>(null);
+  const rescanFolderInputRef = useRef<HTMLInputElement>(null);
 
   const canRescan = (status: string) => status === 'completed' || status === 'failed' || status === 'cancelled';
   const canCancel = (status: string) => {
@@ -1045,7 +1048,9 @@ export const SecurityScans: React.FC = () => {
   const handleRescan = (job: ScanJob) => {
     setRescanTargetJob(job);
     setRescanSourceChoice(job.isBulkAggregate || job.scanType === 'Bulk Scan' ? 'new_file' : 'previous');
+    setRescanUploadMode('file');
     setRescanNewFile(null);
+    setRescanNewFolder([]);
   };
 
   const executeRescan = async () => {
@@ -1053,7 +1058,16 @@ export const SecurityScans: React.FC = () => {
     const isBulkTarget = Boolean(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan');
 
     if (rescanSourceChoice === 'new_file') {
-      if (!rescanNewFile) {
+      const hasFolder = !isBulkTarget && rescanUploadMode === 'folder';
+      if (hasFolder && rescanNewFolder.length === 0) {
+        addToast({
+          type: 'warning',
+          title: 'Folder Required',
+          message: 'Please choose a project folder to rescan.',
+        });
+        return;
+      }
+      if (!hasFolder && !rescanNewFile) {
         addToast({
           type: 'warning',
           title: 'File Required',
@@ -1065,22 +1079,26 @@ export const SecurityScans: React.FC = () => {
       }
       setRescanningId(rescanTargetJob.id);
       try {
+        const folderSourceLabel = hasFolder
+          ? folderTypeLabel(rescanNewFolder, selectFolderManifests(rescanNewFolder))
+          : '';
         const scanId = isBulkTarget
           ? await startScan({
             projectName: rescanTargetJob.targetProject,
             appService: 'Batch',
             releaseTag: '',
             scanType: 'Bulk Scan',
-            source: rescanNewFile.name,
-            bulkFile: rescanNewFile,
+            source: rescanNewFile!.name,
+            bulkFile: rescanNewFile!,
           })
           : await startScan({
             projectName: rescanTargetJob.targetProject,
             appService: rescanTargetJob.appService || '',
             releaseTag: rescanTargetJob.releaseTag || 'v1.0.0',
             scanType: 'Local Source',
-            source: rescanNewFile.name,
-            localFile: rescanNewFile,
+            source: hasFolder ? folderSourceLabel : rescanNewFile!.name,
+            localFile: hasFolder ? null : rescanNewFile,
+            localFolder: hasFolder ? rescanNewFolder : undefined,
           });
         setRescanTargetJob(null);
         setSelectedScanId(null);
@@ -1090,7 +1108,9 @@ export const SecurityScans: React.FC = () => {
         addToast({
           type: 'success',
           title: isBulkTarget ? 'Bulk Rescan Started' : 'Rescan Started',
-          message: `Rescanning ${rescanTargetJob.targetProject} with new file: ${rescanNewFile.name}.`,
+          message: hasFolder
+            ? `Rescanning ${rescanTargetJob.targetProject} with folder (${rescanNewFolder.length} files).`
+            : `Rescanning ${rescanTargetJob.targetProject} with new file: ${rescanNewFile!.name}.`,
         });
       } catch (err) {
         addToast({
@@ -2889,44 +2909,155 @@ export const SecurityScans: React.FC = () => {
                     </p>
 
                     {rescanSourceChoice === 'new_file' && (
-                      <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+                      <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5">
+                        {!(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan') && (
+                          <div className="inline-flex rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] font-semibold">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRescanUploadMode('file');
+                              }}
+                              className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                                rescanUploadMode === 'file'
+                                  ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-2xs'
+                                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
+                              }`}
+                            >
+                              Single File / Archive
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRescanUploadMode('folder');
+                              }}
+                              className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                                rescanUploadMode === 'folder'
+                                  ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-2xs'
+                                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
+                              }`}
+                            >
+                              Project Folder
+                            </button>
+                          </div>
+                        )}
                         <input
                           ref={rescanFileInputRef}
                           type="file"
                           accept={
                             rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan'
                               ? '.csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel'
-                              : '.json,.xml,.spdx,.txt,.lock,.zip,.tar,.gz,pom.xml,package.json,requirements.txt'
+                              : undefined
                           }
                           onChange={(e) => {
                             const file = e.target.files?.[0];
-                            if (file) {
-                              setRescanNewFile(file);
+                            e.target.value = '';
+                            if (!file) return;
+                            if (file.size === 0) {
+                              addToast({
+                                type: 'error',
+                                title: 'Empty File',
+                                message: `The file "${file.name}" is empty (0 bytes). Empty files cannot be scanned.`,
+                              });
+                              return;
                             }
+                            if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+                              addToast({
+                                type: 'error',
+                                title: 'File Too Large',
+                                message: `The file "${file.name}" exceeds the maximum upload limit (${MAX_UPLOAD_SIZE_LABEL}).`,
+                              });
+                              return;
+                            }
+                            setRescanNewFile(file);
                           }}
                           className="hidden"
                         />
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => rescanFileInputRef.current?.click()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-750 cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            {rescanNewFile ? 'Change File' : 'Choose New File'}
-                          </button>
-                          {rescanNewFile ? (
-                            <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate">
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate">{rescanNewFile.name}</span>
-                              <span className="text-[10px] text-gray-400">({(rescanNewFile.size / 1024).toFixed(1)} KB)</span>
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                              * Select a file to proceed
-                            </span>
-                          )}
-                        </div>
+                        <input
+                          ref={rescanFolderInputRef}
+                          type="file"
+                          multiple
+                          // @ts-expect-error webkitdirectory standard folder attribute
+                          webkitdirectory=""
+                          directory=""
+                          onChange={(e) => {
+                            const picked = Array.from(e.target.files || []);
+                            e.target.value = '';
+                            if (picked.length === 0) return;
+                            const items: FolderFile[] = picked.map((file) => ({
+                              file,
+                              relativePath: (file as any).webkitRelativePath || file.name,
+                            }));
+                            const nonSkipped = items.filter((item) => {
+                              const rel = item.relativePath.replace(/\\/g, '/');
+                              return rel !== '' && !isInsideSkippedDir(rel);
+                            });
+                            const finalItems = nonSkipped.length > 0 ? nonSkipped : items;
+                            if (finalItems.length === 0 || finalItems.every((f) => f.file.size === 0)) {
+                              addToast({
+                                type: 'error',
+                                title: 'Empty Folder',
+                                message: 'The selected folder contains no files or only empty files (0 bytes).',
+                              });
+                              return;
+                            }
+                            setRescanNewFolder(finalItems);
+                          }}
+                          className="hidden"
+                        />
+                        {rescanUploadMode === 'folder' && !(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan') ? (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                rescanFolderInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-750 cursor-pointer"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                              {rescanNewFolder.length > 0 ? 'Change Folder' : 'Choose Folder'}
+                            </button>
+                            {rescanNewFolder.length > 0 ? (
+                              <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">
+                                  {rescanNewFolder[0]?.relativePath.replace(/\\/g, '/').split('/')[0] || 'Folder'} ({rescanNewFolder.length} files)
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                                * Select a folder to proceed
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                rescanFileInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-750 cursor-pointer"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              {rescanNewFile ? 'Change File' : 'Choose New File'}
+                            </button>
+                            {rescanNewFile ? (
+                              <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">{rescanNewFile.name}</span>
+                                <span className="text-[10px] text-gray-400">({(rescanNewFile.size / 1024).toFixed(1)} KB)</span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                                * Select a file to proceed
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2944,7 +3075,13 @@ export const SecurityScans: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={rescanningId === rescanTargetJob.id || (rescanSourceChoice === 'new_file' && !rescanNewFile)}
+                disabled={
+                  rescanningId === rescanTargetJob.id ||
+                  (rescanSourceChoice === 'new_file' &&
+                    (rescanUploadMode === 'folder' && !(rescanTargetJob.isBulkAggregate || rescanTargetJob.scanType === 'Bulk Scan')
+                      ? rescanNewFolder.length === 0
+                      : !rescanNewFile))
+                }
                 onClick={executeRescan}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm shadow-blue-500/20"
               >

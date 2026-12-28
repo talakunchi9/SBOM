@@ -173,11 +173,13 @@ export async function listScopedVulnerabilities(params?: {
   offset?: number;
   signal?: AbortSignal;
   include_decommissioned?: boolean;
+  include_fixed?: boolean;
 }): Promise<{ summary: ScopedVulnerabilitiesResponse['summary']; items: Vulnerability[]; scanIds: string[]; total: number }> {
   const query = new URLSearchParams();
   if (params?.scanId && params.scanId !== 'all') query.set('scan_id', params.scanId);
   else query.set('scope', params?.scope || 'latest');
   if (params?.include_decommissioned) query.set('include_decommissioned', 'true');
+  if (params?.include_fixed) query.set('include_fixed', 'true');
   if (params?.severity && params.severity !== 'All') query.set('severity', params.severity);
   if (params?.status && params.status !== 'All') query.set('status', params.status);
   if (params?.vexStatus && params.vexStatus !== 'All') query.set('vex_status', params.vexStatus);

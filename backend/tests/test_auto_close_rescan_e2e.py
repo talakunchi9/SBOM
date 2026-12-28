@@ -367,3 +367,66 @@ def test_auto_close_3_scan_sequence_and_edge_cases():
             default=str,
         )
     )
+
+
+def test_zero_vuln_rescan_surfaces_fixed_in_vm_and_preserves_history():
+    """When a rescan has 0 vulnerabilities, prior CVEs are marked Fixed and surfaced in VM include_fixed/status=Fixed + history."""
+    app = _fresh()
+    client = TestClient(app)
+    db = app.state.db
+    catalog = CatalogRepo(db)
+    bound = catalog.ensure_named("default", "ZeroVulnApp", "web")
+
+    # Scan 1: vulnerable lodash@4.17.20
+    s1 = _submit_and_run_local_scan(
+        app, client, org="default",
+        project_id=bound.application_id, application_id=bound.module_id,
+        project_name="ZeroVulnApp", application_name="web",
+        version="1.0.0", deps={"lodash": "4.17.20"}, filename="package.json",
+    )
+    assert s1["status"] == "COMPLETED"
+    s1_cves = {
+        r[0]
+        for r in db.execute(
+            "SELECT DISTINCT UPPER(v.vulnerability_key) FROM findings f JOIN vulnerabilities v ON v.id = f.vulnerability_id WHERE f.sbom_id = ?",
+            (s1["snapshot_id"],),
+        ).fetchall()
+    }
+    assert len(s1_cves) > 0
+
+    # Scan 2: clean (0 vulnerabilities — vulnerable lodash removed/replaced)
+    s2 = _submit_and_run_local_scan(
+        app, client, org="default",
+        project_id=bound.application_id, application_id=bound.module_id,
+        project_name="ZeroVulnApp", application_name="web",
+        version="1.0.1", deps={"express": "4.21.2"}, filename="package.json",
+    )
+    assert s2["status"] == "COMPLETED"
+
+    # Open filter returns 0
+    r_open = client.get("/api/v1/vulnerabilities?scope=latest&status=Open", headers={"X-Organization-Id": "default"})
+    assert r_open.status_code == 200
+    assert r_open.json()["data"]["total"] == 0
+
+    # Fixed filter and include_fixed=true both surface all remediated CVEs as Fixed
+    r_fixed = client.get("/api/v1/vulnerabilities?scope=latest&status=Fixed", headers={"X-Organization-Id": "default"})
+    assert r_fixed.status_code == 200
+    fixed_items = r_fixed.json()["data"]["items"]
+    assert {it["vulnerability_id"].upper() for it in fixed_items} == s1_cves
+    assert all(it["status"] == "Fixed" for it in fixed_items)
+
+    r_inc = client.get("/api/v1/vulnerabilities?scope=latest&include_fixed=true", headers={"X-Organization-Id": "default"})
+    assert r_inc.status_code == 200
+    assert {it["vulnerability_id"].upper() for it in r_inc.json()["data"]["items"]} == s1_cves
+
+    # Scan-wise history for each fixed CVE shows Open (Scan 1) -> Fixed (Scan 2)
+    sample_cve = sorted(s1_cves)[0]
+    r_hist = client.get(
+        f"/api/v1/vulnerabilities/{sample_cve}/history?application=ZeroVulnApp&module=web",
+        headers={"X-Organization-Id": "default"},
+    )
+    assert r_hist.status_code == 200
+    events = r_hist.json()["data"]["items"]
+    event_types = {e["event_type"] for e in events}
+    assert "VULN_DETECTED" in event_types
+    assert "VULN_AUTO_CLOSED" in event_types
