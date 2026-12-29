@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Download,
   FileSpreadsheet,
@@ -23,6 +23,8 @@ import {
 import { useAppState } from '../../context/AppStateContext';
 import { Application, SBOMComponent, Vulnerability } from '../../types';
 import { ScopeSelector, ScopeValue } from '../../components/common/ScopeSelector';
+import { listApplicationBoms, exportBomUrl, type ApiBomSnapshot } from '../../api/scans';
+import { formatScanTimestamp12h } from '../scans/scanProgress';
 
 function matchesTargetApplication(itemApp: string | undefined, targetName: string): boolean {
   const a = (itemApp || '').trim().toLowerCase();
@@ -41,6 +43,9 @@ export const ExportCenter: React.FC = () => {
     scan: 'all',
   });
   const selectedApplicationId = scopeValue.project;
+  const [bomSnapshots, setBomSnapshots] = useState<ApiBomSnapshot[]>([]);
+  const [selectedBomId, setSelectedBomId] = useState<string>('');
+  const [loadingBoms, setLoadingBoms] = useState(false);
   const [activeCategory, setActiveCategory] = useState<'all' | 'application-details' | 'regulatory' | 'sboms' | 'attestation'>('all');
   const [includeHashes, setIncludeHashes] = useState<boolean>(true);
   const [includeVex, setIncludeVex] = useState<boolean>(true);
@@ -68,8 +73,96 @@ export const ExportCenter: React.FC = () => {
     );
   }, [visibleApplications, scopeValue.project]);
 
-  // Filtered components (Application + Module + Scan)
+  useEffect(() => {
+    if (scopeValue.project === 'all') {
+      setBomSnapshots([]);
+      setSelectedBomId('');
+      return;
+    }
+    const targetApp = activeApplications[0]?.name || scopeValue.project;
+    let active = true;
+    setLoadingBoms(true);
+    listApplicationBoms(targetApp)
+      .then((snaps) => {
+        if (!active) return;
+        const modFilter = scopeValue.app !== 'all' ? scopeValue.app.trim().toLowerCase() : '';
+        const filtered = modFilter
+          ? snaps.filter((s) => {
+              const mod = (s.module_name || s.module_id || '').trim().toLowerCase();
+              return mod === modFilter;
+            })
+          : snaps;
+        setBomSnapshots(filtered);
+        setSelectedBomId((prev) => (prev && filtered.some((s) => s.id === prev) ? prev : ''));
+      })
+      .catch(() => {
+        if (active) setBomSnapshots([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBoms(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scopeValue.project, scopeValue.app, activeApplications]);
+
+  const selectedBom = useMemo(
+    () => (selectedBomId ? bomSnapshots.find((s) => s.id === selectedBomId) || null : null),
+    [bomSnapshots, selectedBomId],
+  );
+
+  // Filtered components (Selected BOM Snapshot OR Application + Module + Scan)
   const activeComponents: SBOMComponent[] = useMemo(() => {
+    if (selectedBom) {
+      const appName = selectedBom.application_name || selectedBom.application_id || scopeValue.project;
+      const modName = selectedBom.module_name || selectedBom.module_id || 'Main';
+      const rawMatches = (selectedBom.raw_metadata?.vulnerability_matches as any[] | undefined) || [];
+      const cveCountByComp = new Map<string, number>();
+      const maxSevByComp = new Map<string, SBOMComponent['risk']>();
+      const rank: Record<string, number> = { Critical: 4, High: 3, Medium: 2, Low: 1, Safe: 0 };
+      for (const m of rawMatches) {
+        const cid = String(m?.component_id || '');
+        if (!cid) continue;
+        cveCountByComp.set(cid, (cveCountByComp.get(cid) || 0) + 1);
+        const rawSev = String(m?.severity || '').toUpperCase();
+        const normSev: SBOMComponent['risk'] =
+          rawSev === 'CRITICAL' ? 'Critical' : rawSev === 'HIGH' ? 'High' : rawSev === 'MEDIUM' || rawSev === 'MODERATE' ? 'Medium' : rawSev === 'LOW' ? 'Low' : 'Safe';
+        if ((rank[normSev] || 0) > (rank[maxSevByComp.get(cid) || 'Safe'] || 0)) {
+          maxSevByComp.set(cid, normSev);
+        }
+      }
+      return (selectedBom.components || []).map((c: any, idx: number) => {
+        const cid = String(c.id || `${c.name}-${idx}`);
+        const cveCount = cveCountByComp.get(cid) || 0;
+        const risk = maxSevByComp.get(cid) || (cveCount > 0 ? 'Medium' : 'Safe');
+        return {
+          id: cid,
+          name: c.name || 'unknown',
+          version: c.version || 'Unknown',
+          project: appName,
+          application: appName,
+          module: modName,
+          projectApplication: modName,
+          scanId: selectedBom.scan_id,
+          fieldType: 'Library',
+          compliance: cveCount > 0 ? 75 : 98,
+          license: (c.license || 'MIT') as SBOMComponent['license'],
+          trustScore: cveCount > 0 ? 68 : 95,
+          risk,
+          cves: cveCount,
+          patchAvailable: cveCount > 0,
+          vex: (cveCount > 0 ? 'affected' : 'not_affected') as SBOMComponent['vex'],
+          eol: false,
+          ecosystem: (c.ecosystem || 'npm') as SBOMComponent['ecosystem'],
+          criticality: risk === 'Critical' || risk === 'High' ? 'High' : 'Medium',
+          directDependency: c.direct !== false,
+          supplier: c.supplier || 'Open Source',
+          purl: c.purl || '',
+          sha256: c.hash || c.raw?.hashes?.['SHA-256'] || '',
+          usageStatus: c.usage_status,
+        };
+      });
+    }
     const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
     return components.filter((c) => {
       const compApp = (c.application || c.project || '').trim().toLowerCase();
@@ -87,10 +180,50 @@ export const ExportCenter: React.FC = () => {
       }
       return true;
     });
-  }, [components, visibleApplications, scopeValue, showDecommissioned]);
+  }, [selectedBom, scopeValue, components, visibleApplications, showDecommissioned]);
 
-  // Filtered vulnerabilities (Application + Module + Scan)
+  // Filtered vulnerabilities (Selected BOM Snapshot OR Application + Module + Scan)
   const activeVulns: Vulnerability[] = useMemo(() => {
+    if (selectedBom) {
+      const appName = selectedBom.application_name || selectedBom.application_id || scopeValue.project;
+      const modName = selectedBom.module_name || selectedBom.module_id || 'Main';
+      const compById = new Map((selectedBom.components || []).map((c: any) => [String(c.id || ''), c]));
+      const rawMatches = (selectedBom.raw_metadata?.vulnerability_matches as any[] | undefined) || [];
+      return rawMatches.map((m: any, idx: number) => {
+        const comp = compById.get(String(m?.component_id || '')) || {};
+        const rawSev = String(m?.severity || 'MEDIUM').toUpperCase();
+        const sev: Vulnerability['severity'] =
+          rawSev === 'CRITICAL' ? 'Critical' : rawSev === 'HIGH' ? 'High' : rawSev === 'LOW' ? 'Low' : 'Medium';
+        const stRaw = String(m?.status || 'Open').toLowerCase();
+        const status: Vulnerability['status'] =
+          stRaw === 'fixed' || stRaw === 'closed' ? 'Fixed' : stRaw === 'accepted' ? 'Accepted' : 'Open';
+        return {
+          id: `${selectedBom.id}-${m.vulnerability_id || idx}-${idx}`,
+          cve: String(m.vulnerability_id || 'UNKNOWN'),
+          package: comp.name || String(m.component_id || 'unknown'),
+          version: comp.version || '',
+          ecosystem: comp.ecosystem || 'npm',
+          project: appName,
+          application: modName,
+          scanId: selectedBom.scan_id,
+          severity: sev,
+          cvss: Number(m.cvss_score || 0),
+          epss: 0.01,
+          status,
+          vexStatus: (m.vex_status || (status === 'Fixed' ? 'fixed' : 'affected')) as Vulnerability['vexStatus'],
+          fixAvailable: Boolean(m.fixed_version),
+          fixVersion: m.fixed_version || '',
+          publishedDate: selectedBom.generated_at || new Date().toISOString(),
+          detectedDate: selectedBom.generated_at || new Date().toISOString(),
+          description: m.description || m.summary || '',
+          exploitable: sev === 'Critical' || sev === 'High',
+          age: '0d',
+          cwe: String(m.cwe || 'N/A'),
+          exploitAvailable: false,
+          affectedVersions: String(comp.version || ''),
+        };
+      });
+    }
     const activeNames = new Set(visibleApplications.map((p) => p.name.trim().toLowerCase()));
     return vulnerabilities.filter((v) => {
       const vulnApp = (v.project || v.application || '').trim().toLowerCase();
@@ -108,10 +241,16 @@ export const ExportCenter: React.FC = () => {
       }
       return true;
     });
-  }, [vulnerabilities, visibleApplications, scopeValue, showDecommissioned]);
+  }, [selectedBom, scopeValue, vulnerabilities, visibleApplications, showDecommissioned]);
 
   // Selected application / module display label
   const selectedApplicationLabel = useMemo(() => {
+    if (selectedBom) {
+      const appName = selectedBom.application_name || selectedBom.application_id || scopeValue.project;
+      const modName = selectedBom.module_name || selectedBom.module_id || 'Main';
+      const ver = selectedBom.application_version || 'v1.0.0';
+      return `${appName} / ${modName} (${ver})`;
+    }
     if (scopeValue.project === 'all') return 'All Applications / Overall Portfolio';
     if (scopeValue.app !== 'all') return `${scopeValue.project} / ${scopeValue.app}`;
     const p = visibleApplications.find(
@@ -396,6 +535,10 @@ export const ExportCenter: React.FC = () => {
 
   // 4. CycloneDX 1.5 JSON
   const handleExportCycloneDX = () => {
+    if (selectedBomId) {
+      window.open(exportBomUrl(selectedBomId, 'cyclonedx-json'), '_blank', 'noopener');
+      return;
+    }
     const cdx = {
       bomFormat: 'CycloneDX',
       specVersion: '1.5',
@@ -486,6 +629,10 @@ export const ExportCenter: React.FC = () => {
 
   // 5. SPDX 2.3 JSON
   const handleExportSPDX = () => {
+    if (selectedBomId) {
+      window.open(exportBomUrl(selectedBomId, 'spdx-json'), '_blank', 'noopener');
+      return;
+    }
     const spdxDoc = {
       spdxVersion: 'SPDX-2.3',
       dataLicense: 'CC0-1.0',
@@ -745,9 +892,33 @@ export const ExportCenter: React.FC = () => {
               scansHistory={scansHistory}
             />
 
+            {scopeValue.project !== 'all' && bomSnapshots.length > 0 && (
+              <select
+                value={selectedBomId}
+                onChange={(e) => setSelectedBomId(e.target.value)}
+                disabled={loadingBoms}
+                title="Select SBOM Snapshot Version (Latest or Before Rescan)"
+                className="px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-500/30 max-w-[260px] truncate cursor-pointer"
+              >
+                <option value="">All / Latest Scope ({bomSnapshots.length})</option>
+                {bomSnapshots.map((snap, idx) => {
+                  const mod = snap.module_name || snap.module_id || 'Main';
+                  const ver = snap.application_version || 'v1.0.0';
+                  const ts = snap.generated_at ? formatScanTimestamp12h(snap.generated_at) : '';
+                  const tag = idx === 0 ? 'Latest' : 'Before Rescan';
+                  return (
+                    <option key={snap.id} value={snap.id}>
+                      {mod} ({ver}) · {ts} · {tag}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+
             <button
               onClick={() => {
                 setScopeValue({ project: 'all', app: 'all', scan: 'all' });
+                setSelectedBomId('');
                 setActiveCategory('all');
               }}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg shadow-2xs transition-colors cursor-pointer shrink-0"

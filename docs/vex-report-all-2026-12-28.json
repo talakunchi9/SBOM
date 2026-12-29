@@ -1,0 +1,272 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "author": "admin",
+  "timestamp": "2026-12-28T06:12:20Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-140097"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-53571"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2023-30533"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/xlsx@%5E0.18.5"
+        }
+      ],
+      "status": "affected"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-73646"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/postcss@%5E8.5.2"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-45623"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/postcss@%5E8.5.2"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39363"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-112942"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2024-22363"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/xlsx@%5E0.18.5"
+        }
+      ],
+      "status": "affected"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-69153"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/postcss@%5E8.5.2"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-39365"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-112946"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-112944"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-112943"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-41305"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/postcss@%5E8.5.2"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-62522"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-46565"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-32395"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-53632"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-31486"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-31125"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-30208"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-58752"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-58751"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-112945"
+      },
+      "products": [
+        {
+          "@id": "pkg:npm/vite@%5E6.1.0"
+        }
+      ],
+      "status": "fixed"
+    }
+  ]
+}

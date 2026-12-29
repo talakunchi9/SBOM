@@ -424,6 +424,28 @@ export function exportUrl(scanId: string, format: 'spdx-json' | 'cyclonedx-json'
   return `${BASE}/api/v1/scans/${scanId}/export?format=${format}`;
 }
 
+export interface ApiBomSnapshot {
+  id: string;
+  scan_id?: string;
+  application_id?: string;
+  application_name?: string;
+  module_id?: string;
+  module_name?: string;
+  application_version?: string;
+  generated_at?: string;
+  components?: ApiComponent[];
+  raw_metadata?: Record<string, any>;
+}
+
+export async function listApplicationBoms(applicationId: string): Promise<ApiBomSnapshot[]> {
+  if (!applicationId || applicationId === 'all') return [];
+  return (await request<ApiBomSnapshot[] | null>(`/api/v1/applications/${encodeURIComponent(applicationId)}/boms`)) || [];
+}
+
+export function exportBomUrl(bomId: string, format: 'spdx-json' | 'cyclonedx-json' | 'csv' | 'xlsx'): string {
+  return `${BASE}/api/v1/boms/${encodeURIComponent(bomId)}/export?format=${format}`;
+}
+
 export function sourceLabel(scan: {
   source_type?: string;
   file_name?: string;
